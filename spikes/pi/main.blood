@@ -1,0 +1,42 @@
+/// Phase 1, track B: HTTP and SQLite on a Raspberry Pi 4. Deleted when the phase ends.
+namespace pi_spike
+
+@derive(std.Json)
+pub struct Total { pub total: i64 }
+
+pub struct Failed {}
+impl http.Status for Failed { fn status(e: Failed) -> u16 { 500 } }
+
+@derive(http.Api)
+pub service Visits {
+    @http.get(path: "/visits")
+    fn add() -> Total fails { Failed }
+}
+
+pub layer Visits.Saved: Visits needs { sql.Db } {
+    fn add() -> Total fails { Failed } {
+        try {
+            let _ = sql"INSERT INTO visits DEFAULT VALUES".exec()?
+            Total { total: sql"SELECT count(*) FROM visits".scalar<i64>()? }
+        } catch { _ => fail Failed {} }
+    }
+}
+
+/// usage: pi_spike DATABASE PORT. Listens on every address, so only run it on a home network.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { std.sys.Stdio.eprintln("usage: pi_spike DATABASE PORT"); return 2 }
+        let port = (std.num.parse_u64(args[1]) ?? 0).to_u16()
+        try {
+            provide { sql.sqlite.Open(args[0], sql.sqlite.OpenOptions {}), Visits.Saved, Visits.Http.App } {
+                sql.exec_script("CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY)")?
+                http.serve_with(port, http.ServeOptions { addr: 0 }, { _ => .Continue })?
+            }
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O error: $path"); 1 },
+            _ => { std.sys.Stdio.eprintln("could not open the database or build the routes"); 1 },
+        }
+    }
+}

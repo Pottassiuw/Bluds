@@ -1,0 +1,805 @@
+/// Throwaway prototype for issue #8: persistent runner connection over HTTP/SSE+POST and WebSocket.
+/// Runs plaintext on loopback behind Caddy (ADR 0002). Deleted or kept on prototype branch only.
+namespace runner_conn_spike
+
+@derive(std.Json)
+pub struct PairReq { pub code: str }
+
+@derive(std.Json)
+pub struct PairRes { pub runner_id: str, pub token: str }
+
+@derive(std.Json)
+pub struct PairCodeReq { pub ttl_ms: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct PairCodeRes { pub code: str, pub expires_at_ms: u64 }
+
+@derive(std.Json)
+pub struct EnqueueReq { pub runner_id: str, pub op_id: str, pub payload: str }
+
+@derive(std.Json)
+pub struct EnqueueRes { pub seq: u64, pub push: str }
+
+@derive(std.Json)
+pub struct RevokeReq { pub runner_id: str }
+
+@derive(std.Json)
+pub struct RevokeRes { pub revoked: bool, pub was_alive: bool, pub stream_closed: bool, pub ws_closed: bool }
+
+@derive(std.Json)
+pub struct CloseStreamReq { pub runner_id: str }
+
+@derive(std.Json)
+pub struct CloseStreamRes { pub closed: bool }
+
+@derive(std.Json)
+pub struct AckReq { pub op_id: str, pub seq: u64 }
+
+@derive(std.Json)
+pub struct AckRes { pub acked: bool, pub seq: u64 }
+
+@derive(std.Json)
+pub struct ResultReq { pub op_id: str, pub seq: u64, pub status: str, pub exit_code: i64, pub result_hash: str }
+
+@derive(std.Json)
+pub struct ResultRes { pub acked: bool, pub duplicate: bool, pub op_id: str }
+
+@derive(std.Json)
+pub struct UnackedReceipt { pub op_id: str, pub state: str, pub exit_code: i64 }
+
+@derive(std.Json)
+pub struct HelloReq { pub last_seq: u64, pub unacked: Vec<UnackedReceipt> = [] }
+
+@derive(std.Json)
+pub struct HelloRes { pub server_seq: u64, pub unknown_ops: Vec<str>, pub replay_from: u64, pub revoked: bool }
+
+@derive(std.Json)
+pub struct HeartbeatRes { pub ok: bool, pub epoch: u64 }
+
+@derive(std.Json)
+pub struct RunnerEvent { pub seq: u64, pub op_id: str, pub epoch: u64, pub payload: str }
+
+@derive(std.Json)
+pub struct RunnerSnapshot {
+    pub runner_id: str
+    pub revoked: bool
+    pub stream_alive: bool
+    pub stream_queued: u64
+    pub ws_open: bool
+    pub last_acked_seq: u64
+    pub event_count: u64
+    pub receipt_count: u64
+    pub unknown_ops: Vec<str>
+    pub push_sent: u64
+    pub push_queued: u64
+    pub push_overflow: u64
+    pub push_stale: u64
+    pub push_closed: u64
+    pub last_close_reason: str
+}
+
+@derive(std.Json)
+pub struct StateRes { pub runners: Vec<RunnerSnapshot>, pub active_pair_codes: u64, pub ws_received: Vec<str> }
+
+struct PairCode { code: str, expires_at_ms: u64, used: bool }
+
+struct Receipt { op_id: str, status: str, exit_code: i64, result_hash: str }
+
+struct Runner {
+    id: str
+    token: str
+    revoked: bool
+    conn_id: Option<http.ConnId>
+    ws_fd: Option<i32>
+    next_seq: u64
+    last_acked_seq: u64
+    events: Vec<RunnerEvent>
+    receipts: Vec<Receipt>
+    unknown_ops: Vec<str>
+    push_sent: u64
+    push_queued: u64
+    push_overflow: u64
+    push_stale: u64
+    push_closed: u64
+    last_close_reason: str
+}
+
+struct PendingPush {
+    conn_id: http.ConnId
+    runner_idx: u64
+    event: RunnerEvent
+}
+
+struct PendingClose {
+    conn_id: http.ConnId
+}
+
+struct WsConn {
+    runner_idx: u64
+    fd: i32
+    rx: std.bytes.Bytes
+}
+
+struct PendingWsAttach {
+    fd: i32
+    rx: std.bytes.Bytes
+}
+
+struct AppState {
+    admin_token: str
+    codes: Vec<PairCode>
+    runners: Vec<Runner>
+    next_runner_num: u64
+    pending_pushes: Vec<PendingPush>
+    pending_closes: Vec<PendingClose>
+    pending_ws_closes: Vec<i32>
+    entropy_pool: Vec<str>
+    detached_ws: Vec<PendingWsAttach>
+    ws_conns: Vec<WsConn>
+    ws_received: Vec<str>
+    last_push_result: str
+    last_ws_closed: bool
+    last_stream_closed: bool
+    now_ms: u64
+}
+
+fn push_name(p: http.SsePush) -> str {
+    match p {
+        .Sent => "sent",
+        .Queued => "queued",
+        .Overflow => "overflow",
+        .Stale => "stale",
+        .Closed => "closed",
+    }
+}
+
+fn close_reason_name(r: http.StreamCloseReason) -> str {
+    match r {
+        .PeerClosed => "peer_closed",
+        .Overflow => "overflow",
+        .WriteTimeout => "write_timeout",
+        .IoError => "io_error",
+        .Closed => "closed",
+        .Shutdown => "shutdown",
+    }
+}
+
+fn find_runner_by_token(runners: [Runner], token: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < runners.len() {
+        if runners[i].token == token { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn find_runner_by_id(runners: [Runner], id: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < runners.len() {
+        if runners[i].id == id { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn has_event(events: [RunnerEvent], op_id: str) -> bool {
+    for ev in events {
+        if ev.op_id == op_id { return true }
+    }
+    false
+}
+
+fn has_receipt(receipts: [Receipt], op_id: str) -> bool {
+    for r in receipts {
+        if r.op_id == op_id { return true }
+    }
+    false
+}
+
+fn has_str(xs: [str], val: str) -> bool {
+    for x in xs {
+        if x == val { return true }
+    }
+    false
+}
+
+fn parse_query_u64(query: str, key: str) -> Option<u64> {
+    if query.is_empty() { return .None }
+    let prefix = "${key}="
+    for part in query.split("&") {
+        if part.starts_with(prefix) {
+            return try { .Some(std.num.parse_u64(part[prefix.len()..part.len()])?) } catch { _ => .None }
+        }
+    }
+    .None
+}
+
+fn random_hex(nbytes: u64) -> str needs { std.sys.Random } {
+    let bs = std.sys.Random.bytes(nbytes) catch { _ => return "fallback-entropy-error" }
+    std.enc.hex_str(bs.view_of())
+}
+
+fn json_reply<T: std.Json>(mut tx: std.bytes.Bytes, date: [u8], close: bool, status: u16, value: T) {
+    http.write_response(mut tx, http.Response.json(status, value), date, close, .Full)
+}
+
+fn err_reply(mut tx: std.bytes.Bytes, date: [u8], close: bool, status: u16, msg: str) {
+    http.write_response(mut tx, http.Response.error_json(status, "error", msg), date, close, .Full)
+}
+
+fn req_body_str(req: http.WireRequest, rx: [u8]) -> str {
+    let end = req.body.off.to_u64() + req.body.len.to_u64()
+    if end <= req.body.off.to_u64() || end > rx.len() { return "" }
+    http.text(rx, req.body.off.to_u64(), end) catch { _ => "" }
+}
+
+fn admin_ok(state: AppState, req: http.WireRequest, rx: [u8]) -> bool {
+    match http.header_str_opt(req, rx, "x-admin-token") {
+        .Some(tok) => tok == state.admin_token,
+        .None => false,
+    }
+}
+
+fn take_secret(mut state: AppState) -> str {
+    if state.entropy_pool.len() > 0 {
+        state.entropy_pool.pop() ?? "pool-empty"
+    } else {
+        "pool-empty"
+    }
+}
+
+fn refill_entropy(mut state: AppState) needs { std.sys.Random } {
+    while state.entropy_pool.len() < 16 {
+        state.entropy_pool.push(random_hex(32))
+    }
+}
+
+fn auth_runner(state: AppState, req: http.WireRequest, rx: [u8]) -> Option<u64> {
+    let .Some(tok) = http.bearer_token(req, rx) else { return .None }
+    let .Some(idx) = find_runner_by_token(state.runners.view_of(), tok) else { return .None }
+    if state.runners[idx].revoked { return .None }
+    .Some(idx)
+}
+
+fn sse_frame(ev: RunnerEvent) -> str {
+    let data = std.json.encode(ev)
+    "id: ${ev.seq}\nevent: op\ndata: ${data}\n\n"
+}
+
+fn write_ws_frame(fd: i32, opcode: u8, payload: [u8]) needs { std.sys.Net } {
+    let frame = std.bytes.Bytes.new()
+    frame.push_byte(0x80u8 | opcode)
+    let n = payload.len()
+    if n < 126 {
+        frame.push_byte(n.to_u8())
+    } else if n < 65536 {
+        frame.push_byte(126u8)
+        frame.push_byte(((n >> 8) & 0xff).to_u8())
+        frame.push_byte((n & 0xff).to_u8())
+    } else {
+        frame.push_byte(127u8)
+        frame.push_byte(0u8)
+        frame.push_byte(0u8)
+        frame.push_byte(0u8)
+        frame.push_byte(0u8)
+        frame.push_byte(((n >> 24) & 0xff).to_u8())
+        frame.push_byte(((n >> 16) & 0xff).to_u8())
+        frame.push_byte(((n >> 8) & 0xff).to_u8())
+        frame.push_byte((n & 0xff).to_u8())
+    }
+    frame.push_bytes(payload)
+    let raw = std.os.from_raw(fd)
+    let _ = std.sys.Net.send(raw, frame.view_of()) catch { _ => () }
+    let _ = std.os.into_raw(move raw)
+}
+
+fn close_ws_fd(t: http.SocketTransport, fd: i32) needs { std.sys.Net } {
+    write_ws_frame(fd, 0x8u8, b"\x03\xe8revoked")
+    t.close(fd)
+}
+
+impl http.StreamHandler for AppState {
+    fn check_head(mut h: AppState, _head: http.RequestHead, _rx: [u8], _date: [u8], mut _tx: std.bytes.Bytes) -> bool {
+        true
+    }
+
+    fn handle(mut h: AppState, id: http.ConnId, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let path = http.path(rx, req.head)
+        let query = http.query_text(rx, req.head)
+        let body = req_body_str(req, rx)
+
+        // Health
+        if req.head.method is .Get && path == "/healthz" {
+            http.write_response(mut tx, http.Response.ok("ok"), date, close, .Full)
+            return .Respond
+        }
+
+        // Pairing: single-use code -> runner token
+        if req.head.method is .Post && path == "/v1/runner/pair" {
+            let parsed = std.json.decode<PairReq>(body) catch {
+                _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+            }
+            let i: u64 = 0
+            while i < h.codes.len() {
+                if h.codes[i].code == parsed.code {
+                    if h.codes[i].used {
+                        err_reply(mut tx, date, close, 401, "pair code already used")
+                        return .Respond
+                    }
+                    if h.now_ms >= h.codes[i].expires_at_ms {
+                        err_reply(mut tx, date, close, 401, "pair code expired")
+                        return .Respond
+                    }
+                    h.codes[i].used = true
+                    h.next_runner_num += 1
+                    let runner_id = "runner-${h.next_runner_num}"
+                    let token = take_secret(mut h)
+                    h.runners.push(Runner {
+                        id: runner_id.clone(),
+                        token: token.clone(),
+                        revoked: false,
+                        conn_id: .None,
+                        ws_fd: .None,
+                        next_seq: 0,
+                        last_acked_seq: 0,
+                        events: [],
+                        receipts: [],
+                        unknown_ops: [],
+                        push_sent: 0,
+                        push_queued: 0,
+                        push_overflow: 0,
+                        push_stale: 0,
+                        push_closed: 0,
+                        last_close_reason: "",
+                    })
+                    json_reply(mut tx, date, close, 200, PairRes { runner_id, token })
+                    return .Respond
+                }
+                i += 1
+            }
+            err_reply(mut tx, date, close, 401, "invalid pair code")
+            return .Respond
+        }
+
+        // SSE stream for daemon -> runner events
+        if req.head.method is .Get && path == "/v1/runner/events" {
+            let .Some(ridx) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            if h.runners[ridx].conn_id is .Some(old_id) {
+                h.pending_closes.push(PendingClose { conn_id: old_id })
+            }
+            let last_seq: u64 = 0
+            if http.header_str_opt(req, rx, "last-event-id") is .Some(v) {
+                last_seq = std.num.parse_u64(v.trim()) ?? 0
+            } else if parse_query_u64(query, "last_seq") is .Some(v) {
+                last_seq = v
+            }
+            h.runners[ridx].conn_id = .Some(id)
+            let w = http.begin_response(mut tx, 200, date)
+            let _ = w.header(mut tx, "Content-Type", "text/event-stream")
+            let _ = w.header(mut tx, "Cache-Control", "no-cache")
+            let _ = w.header(mut tx, "X-Accel-Buffering", "no")
+            let _ = w.header(mut tx, "Connection", "keep-alive")
+            let sw = w.sse(mut tx)
+            sw.keepalive(mut tx)
+            for ev in h.runners[ridx].events.view_of() {
+                if ev.seq > last_seq {
+                    sw.event(mut tx, "op", "${ev.seq}", std.json.encode(ev))
+                }
+            }
+            sw.finish()
+            return .StartSse { config: http.SseConfig { max_queue_bytes: 2048, heartbeat_ms: 5000, write_timeout_ms: 3000 } }
+        }
+
+        // WebSocket upgrade for side-by-side comparison with curl -T . -N wss://...
+        if req.head.method is .Get && path == "/v1/runner/ws" {
+            let .Some(ridx) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            let .Some(key) = http.header_str_opt(req, rx, "sec-websocket-key") else {
+                err_reply(mut tx, date, close, 400, "missing sec-websocket-key")
+                return .Respond
+            }
+            if !http.write_websocket_upgrade(mut tx, key.trim(), "", date) {
+                err_reply(mut tx, date, close, 400, "upgrade failed")
+                return .Respond
+            }
+            if h.runners[ridx].ws_fd is .Some(old_fd) {
+                if old_fd >= 0 { h.pending_ws_closes.push(old_fd) }
+            }
+            h.runners[ridx].ws_fd = .Some(-1)
+            return .UpgradeDetach
+        }
+
+        // Runner -> daemon: heartbeat
+        if req.head.method is .Post && path == "/v1/runner/heartbeat" {
+            let .Some(_) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            json_reply(mut tx, date, close, 200, HeartbeatRes { ok: true, epoch: 1 })
+            return .Respond
+        }
+
+        // Runner -> daemon: hello / reconnect journal sync
+        if req.head.method is .Post && path == "/v1/runner/hello" {
+            let .Some(ridx) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            let parsed = std.json.decode<HelloReq>(body) catch {
+                _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+            }
+            for u in parsed.unacked {
+                if !has_event(h.runners[ridx].events.view_of(), u.op_id) {
+                    if !has_str(h.runners[ridx].unknown_ops.view_of(), u.op_id) {
+                        h.runners[ridx].unknown_ops.push(u.op_id.clone())
+                    }
+                }
+            }
+            json_reply(mut tx, date, close, 200, HelloRes {
+                server_seq: h.runners[ridx].next_seq,
+                unknown_ops: h.runners[ridx].unknown_ops.clone(),
+                replay_from: h.runners[ridx].last_acked_seq,
+                revoked: h.runners[ridx].revoked,
+            })
+            return .Respond
+        }
+
+        // Runner -> daemon: ack
+        if req.head.method is .Post && path == "/v1/runner/ack" {
+            let .Some(ridx) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            let parsed = std.json.decode<AckReq>(body) catch {
+                _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+            }
+            if parsed.seq > h.runners[ridx].last_acked_seq {
+                h.runners[ridx].last_acked_seq = parsed.seq
+            }
+            json_reply(mut tx, date, close, 200, AckRes { acked: true, seq: h.runners[ridx].last_acked_seq })
+            return .Respond
+        }
+
+        // Runner -> daemon: result (idempotent)
+        if req.head.method is .Post && path == "/v1/runner/result" {
+            let .Some(ridx) = auth_runner(h, req, rx) else {
+                err_reply(mut tx, date, close, 401, "unauthorized")
+                return .Respond
+            }
+            let parsed = std.json.decode<ResultReq>(body) catch {
+                _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+            }
+            let duplicate = has_receipt(h.runners[ridx].receipts.view_of(), parsed.op_id)
+            if !duplicate {
+                h.runners[ridx].receipts.push(Receipt {
+                    op_id: parsed.op_id.clone(),
+                    status: parsed.status,
+                    exit_code: parsed.exit_code,
+                    result_hash: parsed.result_hash,
+                })
+            }
+            if parsed.seq > h.runners[ridx].last_acked_seq {
+                h.runners[ridx].last_acked_seq = parsed.seq
+            }
+            json_reply(mut tx, date, close, 200, ResultRes { acked: true, duplicate, op_id: parsed.op_id })
+            return .Respond
+        }
+
+        // Admin endpoints
+        if path.starts_with("/admin/") {
+            if !admin_ok(h, req, rx) {
+                err_reply(mut tx, date, close, 401, "admin unauthorized")
+                return .Respond
+            }
+            if req.head.method is .Post && path == "/admin/pair-code" {
+                let ttl_ms: u64 = 600_000
+                if !body.is_empty() {
+                    let pr = std.json.decode<PairCodeReq>(body) catch { _ => PairCodeReq {} }
+                    if pr.ttl_ms is .Some(t) { ttl_ms = t }
+                }
+                let code = take_secret(mut h)
+                let expires_at_ms = h.now_ms + ttl_ms
+                h.codes.push(PairCode { code: code.clone(), expires_at_ms, used: false })
+                json_reply(mut tx, date, close, 200, PairCodeRes { code, expires_at_ms })
+                return .Respond
+            }
+            if req.head.method is .Post && path == "/admin/enqueue" {
+                let parsed = std.json.decode<EnqueueReq>(body) catch {
+                    _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+                }
+                let .Some(ridx) = find_runner_by_id(h.runners.view_of(), parsed.runner_id) else {
+                    err_reply(mut tx, date, close, 404, "runner not found")
+                    return .Respond
+                }
+                h.runners[ridx].next_seq += 1
+                let ev = RunnerEvent {
+                    seq: h.runners[ridx].next_seq,
+                    op_id: parsed.op_id,
+                    epoch: 1,
+                    payload: parsed.payload,
+                }
+                h.runners[ridx].events.push(ev.clone())
+                let seq = ev.seq
+                let push_state = "no_stream"
+                if h.runners[ridx].conn_id is .Some(cid) {
+                    h.pending_pushes.push(PendingPush { conn_id: cid, runner_idx: ridx, event: move ev })
+                    push_state = "scheduled"
+                }
+                json_reply(mut tx, date, close, 200, EnqueueRes { seq, push: push_state })
+                return .Respond
+            }
+            if req.head.method is .Post && path == "/admin/revoke" {
+                let parsed = std.json.decode<RevokeReq>(body) catch {
+                    _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+                }
+                let .Some(ridx) = find_runner_by_id(h.runners.view_of(), parsed.runner_id) else {
+                    err_reply(mut tx, date, close, 404, "runner not found")
+                    return .Respond
+                }
+                h.runners[ridx].revoked = true
+                let stream_closed = false
+                if h.runners[ridx].conn_id is .Some(cid) {
+                    h.pending_closes.push(PendingClose { conn_id: cid })
+                    stream_closed = true
+                }
+                let ws_closed = false
+                if h.runners[ridx].ws_fd is .Some(fd) {
+                    if fd >= 0 {
+                        h.pending_ws_closes.push(fd)
+                        ws_closed = true
+                    }
+                    h.runners[ridx].ws_fd = .None
+                }
+                json_reply(mut tx, date, close, 200, RevokeRes { revoked: true, was_alive: stream_closed || ws_closed, stream_closed, ws_closed })
+                return .Respond
+            }
+            if req.head.method is .Post && path == "/admin/close-stream" {
+                let parsed = std.json.decode<CloseStreamReq>(body) catch {
+                    _ => { err_reply(mut tx, date, close, 400, "invalid json"); return .Respond }
+                }
+                let .Some(ridx) = find_runner_by_id(h.runners.view_of(), parsed.runner_id) else {
+                    err_reply(mut tx, date, close, 404, "runner not found")
+                    return .Respond
+                }
+                let closed = false
+                if h.runners[ridx].conn_id is .Some(cid) {
+                    h.pending_closes.push(PendingClose { conn_id: cid })
+                    closed = true
+                }
+                json_reply(mut tx, date, close, 200, CloseStreamRes { closed })
+                return .Respond
+            }
+            if req.head.method is .Get && path == "/admin/state" {
+                let snaps: Vec<RunnerSnapshot> = []
+                for r in h.runners.view_of() {
+                    snaps.push(RunnerSnapshot {
+                        runner_id: r.id.clone(),
+                        revoked: r.revoked,
+                        stream_alive: r.conn_id.is_some(),
+                        stream_queued: 0,
+                        ws_open: r.ws_fd.is_some(),
+                        last_acked_seq: r.last_acked_seq,
+                        event_count: r.events.len(),
+                        receipt_count: r.receipts.len(),
+                        unknown_ops: r.unknown_ops.clone(),
+                        push_sent: r.push_sent,
+                        push_queued: r.push_queued,
+                        push_overflow: r.push_overflow,
+                        push_stale: r.push_stale,
+                        push_closed: r.push_closed,
+                        last_close_reason: r.last_close_reason.clone(),
+                    })
+                }
+                let active_codes: u64 = 0
+                for c in h.codes.view_of() {
+                    if !c.used && h.now_ms < c.expires_at_ms { active_codes += 1 }
+                }
+                json_reply(mut tx, date, close, 200, StateRes {
+                    runners: snaps,
+                    active_pair_codes: active_codes,
+                    ws_received: h.ws_received.clone(),
+                })
+                return .Respond
+            }
+        }
+
+        err_reply(mut tx, date, close, 404, "not found")
+        .Respond
+    }
+
+    fn on_stream_close(mut h: AppState, id: http.ConnId, reason: http.StreamCloseReason) {
+        let i: u64 = 0
+        while i < h.runners.len() {
+            if h.runners[i].conn_id is .Some(cid) {
+                if cid.raw() == id.raw() {
+                    h.runners[i].conn_id = .None
+                    h.runners[i].last_close_reason = close_reason_name(reason)
+                }
+            }
+            i += 1
+        }
+    }
+
+    fn on_upgrade_detach(mut h: AppState, move detached: http.DetachedConn) {
+        let (_cid, fd, buf) = detached.into_raw()
+        h.detached_ws.push(PendingWsAttach { fd, rx: move buf })
+    }
+}
+
+fn poll_ws_conns(t: http.SocketTransport, mut state: AppState) needs { std.sys.Net } {
+    // Attach newly detached WS connections to the runner marked ws_fd = Some(-1).
+    let detached = std.mem.replace(mut state.detached_ws, [])
+    let di: u64 = 0
+    while di < detached.len() {
+        let fd = detached[di].fd
+        let buf = detached[di].rx.clone()
+        di += 1
+        let raw_fd = std.os.from_raw(fd)
+        let _ = std.sys.Net.set_nonblocking(raw_fd, true) catch { _ => () }
+        let _ = std.os.into_raw(move raw_fd)
+        let matched: u64 = 0
+        let found = false
+        let i: u64 = 0
+        while i < state.runners.len() {
+            if state.runners[i].ws_fd is .Some(v) && v == -1 {
+                state.runners[i].ws_fd = .Some(fd)
+                matched = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if found {
+            state.ws_conns.push(WsConn { runner_idx: matched, fd, rx: buf })
+            write_ws_frame(fd, 0x1u8, b"connected")
+        } else {
+            close_ws_fd(t, fd)
+        }
+    }
+
+    // Close any WS fds requested by pure StreamHandler (e.g. revocation or replace).
+    let ws_closes = std.mem.replace(mut state.pending_ws_closes, [])
+    for fd in ws_closes {
+        close_ws_fd(t, fd)
+    }
+
+    // Drain any readable frames from attached WS connections.
+    let keep: Vec<WsConn> = []
+    let conns = std.mem.replace(mut state.ws_conns, [])
+    let ci: u64 = 0
+    while ci < conns.len() {
+        let c = conns[ci].clone()
+        ci += 1
+        let alive = true
+        if state.runners[c.runner_idx].revoked {
+            close_ws_fd(t, c.fd)
+            state.runners[c.runner_idx].ws_fd = .None
+            alive = false
+        }
+        if alive {
+            let raw = std.os.from_raw(c.fd)
+            let n = std.sys.Net.recv(raw, mut c.rx) catch { _ => 0u64 }
+            let _ = std.os.into_raw(move raw)
+            let _ = n
+            loop {
+                match http.ws_decode_frame(c.rx.view_of(), 65536) {
+                    .Incomplete => break,
+                    .TooLarge { .. } => { close_ws_fd(t, c.fd); state.runners[c.runner_idx].ws_fd = .None; alive = false; break },
+                    .Malformed => { close_ws_fd(t, c.fd); state.runners[c.runner_idx].ws_fd = .None; alive = false; break },
+                    .Frame { frame, consumed } => {
+                        c.rx.consume(consumed)
+                        if frame.opcode == 0x8u8 {
+                            close_ws_fd(t, c.fd)
+                            state.runners[c.runner_idx].ws_fd = .None
+                            alive = false
+                            break
+                        } else if frame.opcode == 0x9u8 {
+                            write_ws_frame(c.fd, 0xau8, frame.payload.view_of())
+                        } else if frame.opcode == 0x1u8 || frame.opcode == 0x2u8 {
+                            let text = std.text.from_utf8_lossy(frame.payload.view_of())
+                            state.ws_received.push(text.clone())
+                            let echo = "echo:${text}"
+                            write_ws_frame(c.fd, 0x1u8, std.bytes.of_str(echo).view_of())
+                        }
+                    },
+                }
+            }
+        }
+        if alive { keep.push(move c) }
+    }
+    state.ws_conns = keep
+}
+
+/// usage: runner_conn_spike PORT ADMIN_TOKEN
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: runner_conn_spike PORT ADMIN_TOKEN")
+            return 2
+        }
+        let port = (std.num.parse_u64(args[0]) ?? 0).to_u16()
+        let admin_token = args[1].clone()
+        try {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { reuse_addr: true })?
+            let _ = std.sys.Net.set_nonblocking(listener, true) catch { _ => () }
+            let lfd = std.os.into_raw(move listener)
+            let config = http.Config { max_body: 262_144, idle_ms: 120_000, write_ms: 5_000 }
+            let reactor = http.Reactor.open(config, lfd, 128)?
+            let transport = http.SocketTransport { listener: lfd }
+            let dates = http.DateCache.new()
+            let state = AppState {
+                admin_token,
+                codes: [],
+                runners: [],
+                next_runner_num: 0,
+                pending_pushes: [],
+                pending_closes: [],
+                pending_ws_closes: [],
+                entropy_pool: [],
+                detached_ws: [],
+                ws_conns: [],
+                ws_received: [],
+                last_push_result: "",
+                last_ws_closed: false,
+                last_stream_closed: false,
+                now_ms: dates.now().ms,
+            }
+            let ready = "READY 127.0.0.1:${port}\n"
+            std.sys.Stdio.write_out(std.bytes.of_str(ready).view_of()) catch { _ => () }
+            loop {
+                refill_entropy(mut state)
+                let now = dates.now()
+                state.now_ms = now.ms
+                reactor.wait_capped(now.ms, 20)?
+                reactor.dispatch_stream_sockets(transport, mut state, now)?
+
+                // Drain closed streams reported by reactor.
+                for cs in reactor.take_closed_streams() {
+                    state.on_stream_close(cs.id, cs.reason)
+                }
+
+                // Process immediate stream closes (e.g. revocation or duplicate runner connect).
+                let closes = std.mem.take(mut state.pending_closes)
+                for pc in closes {
+                    let _ = reactor.close_stream_sockets(transport, pc.conn_id)
+                }
+
+                // Process queued SSE pushes and track backpressure results.
+                let pushes = std.mem.take(mut state.pending_pushes)
+                for pp in pushes {
+                    let frame = sse_frame(pp.event)
+                    let res = reactor.push_sse_raw_sockets(transport, pp.conn_id, std.bytes.of_str(frame).view_of(), now.ms)
+                    match res {
+                        .Sent => { state.runners[pp.runner_idx].push_sent += 1 },
+                        .Queued => { state.runners[pp.runner_idx].push_queued += 1 },
+                        .Overflow => {
+                            state.runners[pp.runner_idx].push_overflow += 1
+                            state.runners[pp.runner_idx].last_close_reason = "overflow"
+                            state.runners[pp.runner_idx].conn_id = .None
+                        },
+                        .Stale => { state.runners[pp.runner_idx].push_stale += 1 },
+                        .Closed => {
+                            state.runners[pp.runner_idx].push_closed += 1
+                            state.runners[pp.runner_idx].conn_id = .None
+                        },
+                    }
+                    state.last_push_result = push_name(res)
+                }
+
+                poll_ws_conns(transport, mut state)
+            }
+            0
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("fatal: $e")
+                1
+            }
+        }
+    }
+}

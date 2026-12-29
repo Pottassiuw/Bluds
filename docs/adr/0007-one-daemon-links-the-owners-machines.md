@@ -14,5 +14,5 @@ To add a machine, the daemon issues a single-use code that expires after 10 minu
 - No new work starts between a server failure and the takeover. [ADR 0008](0008-another-machine-can-take-over.md) covers how a machine takes over.
 - Machines outside the daemon's network need a way to reach it. Caddy handles TLS there, as described in [ADR 0002](0002-curl-and-caddy-handle-tls.md).
 - Revoking a key does not erase files already on the lost machine.
-- There are two kinds of provider access. Credentials that Bluds manages, such as API keys and the ChatGPT sign-in, stay on the daemon's machine. Claude Code and Antigravity manage their own sign-in, and Bluds never reads it. For Claude Code, that is also [on the daemon's machine](0003-two-ways-to-run-a-model.md). [The provider decision](https://github.com/Pottassiuw/Bluds/issues/10) must settle it for Antigravity.
+- There are two kinds of provider access. Credentials that Bluds manages, such as API keys and the ChatGPT sign-in, stay on the daemon's machine. Claude Code and Antigravity manage their own sign-in, and Bluds never reads it. Both run [on the daemon's machine](0003-two-ways-to-run-a-model.md).
 - Neither kind moves in a takeover. The new server uses only providers signed in on the machine that needs them, and the others stay paused.

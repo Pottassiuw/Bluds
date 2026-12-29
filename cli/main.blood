@@ -17,7 +17,7 @@ pub fn main() -> u8
         return 2
     }
     try { login()? } catch {
-        harness.openai.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 }
+        harness.openai.Error { message, .. } => { std.sys.Stdio.eprintln("bluds: $message"); 2 }
     }
 }
 

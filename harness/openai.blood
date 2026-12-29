@@ -15,7 +15,11 @@ const CALLBACK_PATH: str = "/auth/callback"
 const FORM: str = "application/x-www-form-urlencoded"
 
 @derive(Show)
-pub struct Error { message: str }
+pub struct Error {
+    pub message: str
+    /// OpenAI could not be reached or had a problem, so the same call may work later.
+    pub temporary: bool = false
+}
 
 /// What `login` saves. Never print or log it.
 @derive(std.Json)
@@ -130,7 +134,12 @@ pub fn refresh(old: Credentials) -> Credentials needs { std.sys.Process, std.sys
         ("client_id", old.client_id.clone()),
         ("refresh_token", old.refresh_token.clone()),
         ("resource", API.clone()),
-    ])?
+    ]) catch {
+        Error { message, temporary } => {
+            if temporary { fail Error { message, temporary } }
+            fail Error { message: "$message. Run `bluds login`" }
+        },
+    }
     Credentials {
         access_token: reply.access_token, refresh_token: reply.refresh_token,
         id_token: reply.id_token ?? old.id_token.clone(),
@@ -161,10 +170,10 @@ pub fn form(fields: Vec<(str, str)>) -> str {
 
 priv fn request_tokens(fields: Vec<(str, str)>) -> TokenReply needs { std.sys.Process } fails { Error } {
     let reply = harness.curl.send(harness.curl.Request { url: TOKEN_URL.clone(), content_type: FORM.clone(), body: form(fields) }) catch {
-        e => fail Error { message: "could not reach OpenAI: ${e.message}" }
+        e => fail Error { message: "could not reach OpenAI: ${e.message}", temporary: true }
     }
     if reply.status != 200 {
-        fail Error { message: "OpenAI refused the sign-in: status ${reply.status}, ${error_code(reply.body)}, request ${reply.request_id}" }
+        fail Error { message: "OpenAI refused the sign-in: status ${reply.status}, ${error_code(reply.body)}, request ${reply.request_id}", temporary: reply.status >= 500 }
     }
     std.json.decode<TokenReply>(reply.body) catch { _ => fail Error { message: "OpenAI sent an answer Bluds does not understand" } }
 }

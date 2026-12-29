@@ -1,0 +1,87 @@
+/// The browser's way back: one request to 127.0.0.1.
+namespace harness.openai
+
+pub struct Granted { code: str, client_id: str }
+
+/// Checks the callback's query. `client_id` is the one this attempt was started with.
+pub fn read_callback(query: str, state: str, client_id: str) -> Granted fails { Error } {
+    if !std.crypto.ct_eq(parameter(query, "state") ?? "", state) {
+        fail Error { message: "the browser's answer does not belong to this sign-in" }
+    }
+    if parameter(query, "error") is .Some(error) {
+        if error == "access_denied" { fail Error { message: "the sign-in was declined in the browser" } }
+        fail Error { message: "OpenAI refused the sign-in: $error" }
+    }
+    let .Some(code) = parameter(query, "code") else { fail Error { message: "OpenAI sent no sign-in code" } }
+    let issued = parameter(query, "client_id")
+    if client_id == NEW_CLIENT {
+        let .Some(id) = issued else { fail Error { message: "OpenAI did not finish registering Bluds" } }
+        if id.is_empty() || id == NEW_CLIENT { fail Error { message: "OpenAI did not finish registering Bluds" } }
+        return Granted { code, client_id: id }
+    }
+    if issued is .Some(id) {
+        if id != client_id { fail Error { message: "OpenAI answered for a different registration" } }
+    }
+    Granted { code, client_id: client_id.clone() }
+}
+
+priv fn parameter(query: str, name: str) -> Option<str> {
+    for part in query.split("&") {
+        let pair = std.text.split_once(part, "=") catch { NotFound { .. } => continue }
+        if pair.before == name {
+            let value = ""
+            std.enc.push_percent_decode_form(mut value, pair.after) catch { std.Malformed { .. } => return .None }
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+/// The query of a callback request, or `.None` for anything else a browser asks for.
+pub fn callback_query(request: str) -> Option<str> {
+    let words = request.split("\r\n")[0].split(" ")
+    if words.len() != 3 || words[0] != "GET" { return .None }
+    let target = std.text.split_once(words[1], "?") catch { NotFound { .. } => return .None }
+    if target.before == CALLBACK_PATH { .Some(target.after) } else { .None }
+}
+
+priv fn wait_for_callback(listener: std.os.Fd, wait_seconds: u64) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + wait_seconds * 1_000_000_000
+    std.sys.Net.set_nonblocking(listener, true) catch { std.sys.IoError { .. } => return .None }
+    while std.sys.Clock.now() < deadline {
+        let peer = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        }
+        let query = callback_query(read_request(peer))
+        let page = if query.is_some() { "Bluds received the sign-in. You can close this page and return to the terminal." } else { "Not found." }
+        let status = if query.is_some() { "200 OK" } else { "404 Not Found" }
+        std.sys.Net.send(peer, "HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${page.len()}\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$page") catch { std.sys.IoError { .. } => {} }
+        std.sys.Net.close_quiet(move peer)
+        if query.is_some() { return query }
+    }
+    .None
+}
+
+/// Reads up to the end of the headers. Browsers open spare connections that stay silent,
+/// so each one gets two seconds.
+priv fn read_request(peer: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    let bytes = std.bytes.Bytes.new()
+    std.sys.Net.set_nonblocking(peer, true) catch { std.sys.IoError { .. } => return "" }
+    while std.sys.Clock.now() < deadline && bytes.len() < 32_768 {
+        let n = std.sys.Net.recv(peer, mut bytes) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(10)); continue }
+                return ""
+            }
+        }
+        if n == 0 || std.bytes.find(bytes.view_of(), 0, bytes.len(), "\r\n\r\n") < bytes.len() { break }
+    }
+    bytes.to_str() ?? ""
+}
+
+/// Gives up on a sign-in without waiting for the browser.
+pub fn cancel(move attempt: Attempt) needs { std.sys.Net } {
+    let Attempt { listener, .. } = move attempt
+    std.sys.Net.close_quiet(move listener)
+}

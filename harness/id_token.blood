@@ -1,0 +1,145 @@
+/// Checks who signed in. OpenAI signs ID tokens with RS256, which Blood cannot check,
+/// so the `openssl` program does it.
+namespace harness.openai
+
+pub struct Who { subject: str, email: str }
+
+priv fn bad_token(why: str) -> Error { Error { message: "OpenAI's ID token is not valid: $why" } }
+
+/// Verifies the signature first, then that the token was made for this app and this attempt.
+/// `keys` is OpenAI's published key set and `now` is in Unix seconds.
+pub fn verify_id_token(token: str, keys: str, client_id: str, nonce: str, now: i64) -> Who
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
+    fails { Error }
+{
+    let parts = token.split(".")
+    if parts.len() != 3 { fail bad_token("wrong shape") }
+    let header = decode_part(parts[0])?
+    // Never let the token choose how it is checked.
+    if text_field(header, "alg") != "RS256" { fail bad_token("unexpected algorithm") }
+    let pem = find_key(keys, text_field(header, "kid"))?
+    let signature = std.enc.base64_decode_vec(parts[2], .UrlNoPad) catch { _ => fail bad_token("unreadable signature") }
+    if !signature_matches("${parts[0]}.${parts[1]}", signature, pem)? { fail bad_token("wrong signature") }
+
+    let claims = decode_part(parts[1])?
+    if text_field(claims, "iss") != ISSUER { fail bad_token("wrong issuer") }
+    if !audience_is(claims, client_id) { fail bad_token("made for another app") }
+    if !std.crypto.ct_eq(text_field(claims, "nonce"), nonce) { fail bad_token("made for another sign-in") }
+    let expires = if claims.get_view("exp") is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+    if expires <= now { fail bad_token("expired") }
+    let subject = text_field(claims, "sub")
+    if subject.is_empty() { fail bad_token("no account") }
+    Who { subject, email: text_field(claims, "email") }
+}
+
+priv fn decode_part(part: str) -> std.json.Value fails { Error } {
+    let bytes = std.enc.base64_decode_vec(part, .UrlNoPad) catch { _ => fail bad_token("unreadable") }
+    std.json.Value.parse_bytes(bytes) catch { _ => fail bad_token("unreadable") }
+}
+
+priv fn text_field(object: std.json.Value, name: str) -> str {
+    if object.get_view(name) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// `aud` is one string or a list of them. Bluds accepts only itself.
+priv fn audience_is(claims: std.json.Value, client_id: str) -> bool {
+    let .Some(aud) = claims.get_view("aud") else { return false }
+    if aud.is_array() {
+        if aud.len() != 1 { return false }
+        let .Some(only) = aud.at_view(0) else { return false }
+        return (only.as_str() ?? "") == client_id
+    }
+    (aud.as_str() ?? "") == client_id
+}
+
+priv fn find_key(keys: str, kid: str) -> str fails { Error } {
+    let root = std.json.Value.parse(keys) catch { _ => fail bad_token("OpenAI's keys are unreadable") }
+    if root.get_view("keys") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(key) = list.at_view(i) else { continue }
+            if text_field(key, "kid") == kid && text_field(key, "kty") == "RSA" {
+                return rsa_pem(text_field(key, "n"), text_field(key, "e")) catch { _ => fail bad_token("OpenAI's key is unreadable") }
+            }
+        }
+    }
+    fail bad_token("signed with an unknown key")
+}
+
+/// The public key file `openssl` reads, from the modulus and exponent of a JSON Web Key.
+pub fn rsa_pem(n: str, e: str) -> str fails { std.Malformed } {
+    let numbers = std.bytes.Bytes.new()
+    push_integer(mut numbers, std.enc.base64_decode_vec(n, .UrlNoPad)?)
+    push_integer(mut numbers, std.enc.base64_decode_vec(e, .UrlNoPad)?)
+    let key = std.bytes.Bytes.new()
+    key.push_byte(0)
+    push_der(mut key, 0x30, numbers.view_of())
+    let info = std.bytes.Bytes.new()
+    // AlgorithmIdentifier: rsaEncryption, no parameters.
+    info.push_bytes([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00])
+    push_der(mut info, 0x03, key.view_of())
+    let whole = std.bytes.Bytes.new()
+    push_der(mut whole, 0x30, info.view_of())
+    let body = std.enc.base64_str(whole.view_of(), .Standard)
+    let pem = "-----BEGIN PUBLIC KEY-----\n"
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.num.min(at + 64, body.len())
+        pem.push(body[at..end])
+        pem.push("\n")
+        at = end
+    }
+    pem.push("-----END PUBLIC KEY-----\n")
+    pem
+}
+
+/// A DER integer is signed, so a leading high bit needs a zero byte in front.
+priv fn push_integer(mut out: std.bytes.Bytes, digits: Vec<u8>) {
+    let content = std.bytes.Bytes.new()
+    if digits.len() > 0 && digits[0] >= 0x80 { content.push_byte(0) }
+    content.push_bytes(digits.view_of())
+    push_der(mut out, 0x02, content.view_of())
+}
+
+priv fn push_der(mut out: std.bytes.Bytes, tag: u8, content: [u8]) {
+    out.push_byte(tag)
+    let n = content.len
+    if n < 0x80 {
+        out.push_byte(n.to_u8())
+    } else if n < 0x100 {
+        out.push_byte(0x81)
+        out.push_byte(n.to_u8())
+    } else {
+        out.push_byte(0x82)
+        out.push_u16_be(n.to_u16())
+    }
+    out.push_bytes(content)
+}
+
+priv fn signature_matches(signed: str, signature: Vec<u8>, pem: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
+    fails { Error }
+{
+    let name = std.sys.Random.bytes(16) catch { e => fail Error { message: "no random numbers: $e" } }
+    let base = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
+    let dir = std.path.join(base, "bluds-${std.text.to_hex(name)}")
+    try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        defer std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
+        let pem_path = std.path.join(dir, "key.pem")
+        let signature_path = std.path.join(dir, "signature")
+        std.sys.write_text(pem_path, pem)?
+        std.sys.Fs.write(signature_path, signature)?
+        let command = std.sys.command("openssl")
+        for option in ["dgst", "-sha256", "-verify", pem_path, "-signature", signature_path] {
+            std.sys.arg(mut command, option)
+        }
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+        })?
+        // The token names the user, so it goes in over stdin and never touches the disk.
+        let sent = try child.write_all(signed)
+        child.close_stdin()
+        let output = child.close()?
+        sent.is_ok() && output.status is .Code(0)
+    } catch { e => fail Error { message: "could not run openssl: $e" } }
+}

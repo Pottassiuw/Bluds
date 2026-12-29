@@ -1,0 +1,188 @@
+/// Sign in with ChatGPT, for apps that run on the user's own machine.
+/// https://developers.openai.com/siwc/token-sharing-open-source
+namespace harness.openai
+
+const ISSUER: str = "https://auth.openai.com"
+const AUTHORIZE_URL: str = "https://auth.openai.com/api/accounts/authorize"
+const TOKEN_URL: str = "https://auth.openai.com/api/accounts/oauth/token"
+const KEYS_URL: str = "https://auth.openai.com/.well-known/jwks.json"
+const API: str = "https://api.openai.com/v1"
+/// The client ID that asks OpenAI to register this app. The callback returns the real one.
+const NEW_CLIENT: str = "dynamic_agent_client"
+const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+const SCOPES: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const CALLBACK_PATH: str = "/auth/callback"
+const FORM: str = "application/x-www-form-urlencoded"
+
+@derive(Show)
+pub struct Error { message: str }
+
+/// What `login` saves. Never print or log it.
+@derive(std.Json)
+pub struct Credentials {
+    subject: str
+    email: str
+    client_id: str
+    host_id: str
+    id_token: str
+    access_token: str
+    refresh_token: str
+    scopes: Vec<str>
+    /// Unix seconds.
+    expires_at: i64
+}
+
+/// Whether the user let Bluds use their ChatGPT plan.
+pub fn Credentials.allows_plan(c: Credentials) -> bool { c.scopes.contains(PLAN_SCOPE) }
+
+@derive(std.Json)
+priv struct TokenReply {
+    access_token: str
+    refresh_token: str
+    id_token: Option<str> = .None
+    scope: str
+    expires_in: i64
+}
+
+/// A sign-in that is waiting for the browser.
+pub struct Attempt {
+    pub url: str
+    priv listener: std.os.Fd
+    priv redirect_uri: str
+    priv client_id: str
+    priv host_id: str
+    priv state: str
+    priv nonce: str
+    priv verifier: str
+}
+
+/// Starts listening on this machine and builds the address to open in the browser.
+/// `previous` is the last sign-in, whose registration is reused.
+pub fn begin(host_id: str, previous: Option<Credentials>) -> Attempt needs { std.sys.Net, std.sys.Random } fails { Error } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch {
+        e => fail Error { message: "could not listen for the browser: $e" }
+    }
+    errdefer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { e => fail Error { message: "could not listen for the browser: $e" } }
+    let state = random_text()?
+    let nonce = random_text()?
+    let verifier = random_text()?
+    let redirect_uri = "http://127.0.0.1:$port$CALLBACK_PATH"
+    let client_id = NEW_CLIENT.clone()
+    let consent = false
+    if previous is .Some(p) {
+        client_id = p.client_id.clone()
+        consent = !p.allows_plan()
+    }
+    let fields: Vec<(str, str)> = [
+        ("client_id", client_id.clone()),
+        ("ext_agent_host_id", host_id.clone()),
+        ("response_type", "code"),
+        ("redirect_uri", redirect_uri.clone()),
+        ("scope", SCOPES.clone()),
+        ("resource", API.clone()),
+        ("state", state.clone()),
+        ("nonce", nonce.clone()),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", challenge(verifier)),
+    ]
+    if client_id == NEW_CLIENT { fields.push(("agent_name_hint", "Bluds")) }
+    if consent { fields.push(("prompt", "consent")) }
+    let url = "$AUTHORIZE_URL?${form(fields)}"
+    Attempt { url, listener, redirect_uri, client_id, host_id: host_id.clone(), state, nonce, verifier }
+}
+
+/// Waits for the browser, then trades the code for credentials and checks who signed in.
+pub fn finish(move attempt: Attempt, previous: Option<Credentials>, wait_seconds: u64) -> Credentials
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
+    fails { Error }
+{
+    let Attempt { listener, redirect_uri, client_id, host_id, state, nonce, verifier, .. } = move attempt
+    let target = wait_for_callback(listener, wait_seconds)
+    std.sys.Net.close_quiet(move listener)
+    let .Some(query) = target else { fail Error { message: "nobody finished the sign-in in the browser" } }
+    let granted = read_callback(query, state, client_id)?
+    let reply = request_tokens([
+        ("grant_type", "authorization_code"),
+        ("client_id", granted.client_id.clone()),
+        ("code", granted.code.clone()),
+        ("code_verifier", verifier),
+        ("redirect_uri", redirect_uri),
+        ("resource", API.clone()),
+    ])?
+    let .Some(id_token) = reply.id_token.clone() else { fail Error { message: "OpenAI sent no ID token" } }
+    let who = verify_id_token(id_token, fetch_keys()?, granted.client_id, nonce, now())?
+    if previous is .Some(p) {
+        if p.subject != who.subject { fail Error { message: "that is a different ChatGPT account from the saved one" } }
+    }
+    Credentials {
+        subject: who.subject, email: who.email, client_id: granted.client_id, host_id, id_token,
+        access_token: reply.access_token, refresh_token: reply.refresh_token,
+        scopes: reply.scope.split(" "), expires_at: now() + reply.expires_in,
+    }
+}
+
+/// New credentials from the refresh token. OpenAI accepts each refresh token once,
+/// so the caller must hold the credentials lock and save the result.
+pub fn refresh(old: Credentials) -> Credentials needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let reply = request_tokens([
+        ("grant_type", "refresh_token"),
+        ("client_id", old.client_id.clone()),
+        ("refresh_token", old.refresh_token.clone()),
+        ("resource", API.clone()),
+    ])?
+    Credentials {
+        access_token: reply.access_token, refresh_token: reply.refresh_token,
+        id_token: reply.id_token ?? old.id_token.clone(),
+        scopes: reply.scope.split(" "), expires_at: now() + reply.expires_in, ..old.clone()
+    }
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// 256 random bits, safe to use in a URL.
+priv fn random_text() -> str needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(32) catch { e => fail Error { message: "no random numbers: $e" } }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+pub fn challenge(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) }
+
+pub fn form(fields: Vec<(str, str)>) -> str {
+    let text = ""
+    for field in fields {
+        if !text.is_empty() { text.push("&") }
+        std.enc.push_percent(mut text, field.0, .Component)
+        text.push("=")
+        std.enc.push_percent(mut text, field.1, .Component)
+    }
+    text
+}
+
+priv fn request_tokens(fields: Vec<(str, str)>) -> TokenReply needs { std.sys.Process } fails { Error } {
+    let reply = harness.curl.send(harness.curl.Request { url: TOKEN_URL.clone(), content_type: FORM.clone(), body: form(fields) }) catch {
+        e => fail Error { message: "could not reach OpenAI: ${e.message}" }
+    }
+    if reply.status != 200 {
+        fail Error { message: "OpenAI refused the sign-in: status ${reply.status}, ${error_code(reply.body)}, request ${reply.request_id}" }
+    }
+    std.json.decode<TokenReply>(reply.body) catch { _ => fail Error { message: "OpenAI sent an answer Bluds does not understand" } }
+}
+
+/// The machine-readable code of an error answer, without the rest of the body.
+pub fn error_code(body: str) -> str {
+    let root = std.json.Value.parse(body) catch { std.json.Bad { .. } => return "no error code" }
+    if root.get_view("error") is .Some(error) {
+        if error.as_str() is .Some(code) { return code }
+        if error.get_view("code") is .Some(code) { return code.as_str() ?? "no error code" }
+    }
+    "no error code"
+}
+
+priv fn fetch_keys() -> str needs { std.sys.Process } fails { Error } {
+    let reply = harness.curl.send(harness.curl.Request { url: KEYS_URL.clone() }) catch {
+        e => fail Error { message: "could not fetch OpenAI's keys: ${e.message}" }
+    }
+    if reply.status != 200 { fail Error { message: "could not fetch OpenAI's keys: status ${reply.status}" } }
+    reply.body
+}

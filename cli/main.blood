@@ -1,0 +1,60 @@
+/// The `bluds` command.
+namespace bluds
+
+const USAGE: str = "usage: bluds login"
+const SIGN_IN_SECONDS: u64 = 600
+
+/// Exits with 0 on success and 2 for a usage or setup error.
+pub fn main() -> u8
+    needs {
+        std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
+        std.sys.Process, std.sys.Clock, std.sys.Random
+    }
+{
+    let args = std.os.args()
+    if args.len() != 1 || args[0] != "login" {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try { login()? } catch {
+        harness.openai.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 }
+    }
+}
+
+/// Connects a ChatGPT plan.
+priv fn login() -> u8
+    needs {
+        std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
+        std.sys.Process, std.sys.Clock, std.sys.Random
+    }
+    fails { harness.openai.Error }
+{
+    let previous = harness.openai.load()?
+    let attempt = harness.openai.begin(harness.openai.host_id()?, previous)?
+    std.sys.Stdio.eprintln("Continue with ChatGPT in your browser. If it did not open, visit:\n\n${attempt.url}\n")
+    open_browser(attempt.url)
+    let credentials = harness.openai.finish(move attempt, previous, SIGN_IN_SECONDS)?
+    harness.openai.save(credentials)?
+    if !credentials.allows_plan() {
+        std.sys.Stdio.eprintln("bluds: signed in as ${credentials.email}, but Bluds may not use your ChatGPT plan. Run `bluds login` again to allow it")
+        return 2
+    }
+    std.sys.Stdio.eprintln("Signed in as ${credentials.email}. Bluds will use your ChatGPT plan.\nManage usage: https://chatgpt.com/settings/usage")
+    0
+}
+
+/// Best effort: the address is also printed.
+priv fn open_browser(url: str) needs { std.sys.Process } {
+    let command = std.sys.command("xdg-open")
+    std.sys.arg(mut command, url)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true,
+    }) catch { std.sys.IoError { .. } => return }
+    match child.detach() {
+        .Ok(_) => {}
+        .Err(refused) => {
+            let std.sys.IoDetachError { child, .. } = move refused
+            child.abort()
+        }
+    }
+}

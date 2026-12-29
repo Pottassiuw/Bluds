@@ -1,0 +1,4 @@
+Package {
+    name: "harness"
+    caps: [.Fs, .Net, .Process, .Env, .Clock, .Random]
+}

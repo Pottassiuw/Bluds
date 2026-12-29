@@ -1,0 +1,5 @@
+Package {
+    name: "stream_spike"
+    entry: "stream_spike.main"
+    deps: [Dep { name: "harness", source: .Path { path: "../../harness" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random] }]
+}

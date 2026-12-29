@@ -13,7 +13,7 @@ priv const UNSIGNED: str = "eyJhbGciOiAibm9uZSIsICJraWQiOiAiazEifQ.eyJpc3MiOiJod
 priv fn why(token: str, client_id: str, nonce: str, now: i64) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
 {
-    try { let who = verify_id_token(token, KEYS, client_id, nonce, now)?; "${who.subject} ${who.email}" } catch { Error { message } => message }
+    try { let who = verify_id_token(token, KEYS, client_id, nonce, now)?; "${who.subject} ${who.email}" } catch { Error { message, .. } => message }
 }
 
 test "a key set entry becomes the same key file openssl writes" {

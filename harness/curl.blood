@@ -7,6 +7,7 @@ pub struct Request {
     content_type: str = ""
     /// A request with a body is a POST.
     body: str = ""
+    /// At least 1, because curl reads 0 as no limit.
     max_seconds: u64 = 60
 }
 
@@ -39,7 +40,7 @@ pub fn open(request: Request) -> Stream needs { std.sys.Process } fails { Unreac
     let options = [
         "-q", "--config", "-", "--silent", "--show-error", "--include", "--no-buffer",
         "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "30",
-        "--max-time", "${request.max_seconds}",
+        "--max-time", "${std.num.max(request.max_seconds, 1)}",
     ]
     for option in options {
         std.sys.arg(mut command, option)

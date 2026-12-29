@@ -60,7 +60,9 @@ pub layer Model.Patient: Model needs { Attempt, std.sys.Clock } {
         let renewed = false
         let retries: u64 = 0
         loop {
-            match try Attempt.once(request) {
+            // What is left, so that trying again cannot outlast the run.
+            let left = (deadline - std.num.min(std.sys.Clock.now(), deadline)) / 1_000_000_000
+            match try Attempt.once(Request { max_seconds: std.num.max(left, 1), ..request.clone() }) {
                 .Ok(turn) => return turn.clone(),
                 .Err(error) => {
                     if error is .SignedOut && !renewed {

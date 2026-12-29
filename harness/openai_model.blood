@@ -35,8 +35,22 @@ priv fn usable_token(margin: i64) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process }
     fails { harness.model.Error }
 {
-    let credentials = fresh(margin) catch { Error { message } => fail harness.model.Error.Refused { message } }
+    let credentials = fresh(margin) catch {
+        Error { message, temporary } => {
+            if temporary { fail harness.model.Error.Unavailable { message } }
+            fail harness.model.Error.Refused { message }
+        }
+    }
     credentials.access_token
+}
+
+/// The tokens on disk right now.
+pub layer SavedTokens: harness.run_log.Secrets needs { std.sys.Env, std.sys.Fs } {
+    fn all() -> Vec<str> {
+        let saved = load() catch { Error { .. } => return [] }
+        let .Some(c) = saved else { return [] }
+        [c.access_token.clone(), c.refresh_token.clone(), c.id_token.clone()]
+    }
 }
 
 /// The models this account may use, best first according to OpenAI.

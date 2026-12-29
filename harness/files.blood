@@ -67,7 +67,7 @@ pub fn edit_file(root: str, protected: Vec<str>, path: str, old: str, new: str) 
 
 /// `.git` is always protected, because git on the host runs commands named in its settings.
 priv fn is_protected(root: str, protected: Vec<str>, real: str) -> bool {
-    if real.split("/").contains(".git") { return true }
+    if std.path.relative(root, real).split("/").contains(".git") { return true }
     for path in protected {
         let guarded = std.path.join(root, path)
         if real == guarded || real.starts_with("$guarded/") { return true }

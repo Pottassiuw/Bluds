@@ -4,10 +4,10 @@ pub service Tries { fn log() -> str; }
 
 priv struct Plan { steps: Vec<str>, log: str = "" }
 
-priv fn step(mut plan: Plan) -> Result<harness.model.Turn, harness.model.Error> {
+priv fn step(mut plan: Plan, seconds: u64) -> Result<harness.model.Turn, harness.model.Error> {
     let now = plan.steps.get(0) ?? "ok"
     let _ = plan.steps.remove(0) ?? ""
-    plan.log.push("$now ")
+    plan.log.push("$now:$seconds ")
     match now {
         "expired" => .Err(.SignedOut),
         "limit" => .Err(.LimitReached),
@@ -22,7 +22,7 @@ priv fn new_plan(steps: Vec<str>) -> Shared<Mutex<Plan>> { Shared.new_mutex<Plan
 pub layer Planned(move steps: Vec<str>): harness.model.Attempt, Tries {
     let plan: Shared<Mutex<Plan>> = new_plan(steps)
     fn once(request: harness.model.Request) -> harness.model.Turn fails { harness.model.Error } {
-        plan.with_mutex { mut p => step(mut p) }?
+        plan.with_mutex { mut p => step(mut p, request.max_seconds) }?
     }
     fn renew() fails { harness.model.Error } { plan.with_mutex { mut p => p.log.push("renew ") } }
     fn log() -> str { plan.with_mutex { mut p => p.log.trim() } }
@@ -38,13 +38,13 @@ priv struct Case { steps: Vec<str>, seconds: u64 = 900, story: str }
 
 test "retries only what can get better" {
     let cases = [
-        Case { steps: ["expired", "ok"], story: "expired renew ok > hi after 0s" },
-        Case { steps: ["expired", "expired"], story: "expired renew expired > the sign-in expired" },
-        Case { steps: ["down", "down", "down", "ok"], story: "down down down ok > hi after 14s" },
-        Case { steps: ["down", "down", "down", "down", "ok"], story: "down down down down > OpenAI is not available" },
-        Case { steps: ["down", "down", "ok"], seconds: 5, story: "down down > OpenAI is not available" },
-        Case { steps: ["limit", "ok"], story: "limit > your ChatGPT plan reached its usage limit" },
-        Case { steps: ["bad", "ok"], story: "bad > OpenAI refused the request: 400" },
+        Case { steps: ["expired", "ok"], story: "expired:900 renew ok:900 > hi after 0s" },
+        Case { steps: ["expired", "expired"], story: "expired:900 renew expired:900 > the sign-in expired" },
+        Case { steps: ["down", "down", "down", "ok"], story: "down:900 down:898 down:894 ok:886 > hi after 14s" },
+        Case { steps: ["down", "down", "down", "down", "ok"], story: "down:900 down:898 down:894 down:886 > OpenAI is not available" },
+        Case { steps: ["down", "down", "ok"], seconds: 5, story: "down:5 down:3 > OpenAI is not available" },
+        Case { steps: ["limit", "ok"], story: "limit:900 > your ChatGPT plan reached its usage limit" },
+        Case { steps: ["bad", "ok"], story: "bad:900 > OpenAI refused the request: 400" },
     ]
     for case in cases {
         provide { std.sys.Clock.Test, Planned(case.steps.clone()), harness.model.Model.Patient } {

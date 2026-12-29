@@ -15,6 +15,8 @@ priv fn advance(mut tape: Tape, request: harness.model.Request) -> harness.model
 
 priv fn new_tape(turns: Vec<harness.model.Turn>) -> Shared<Mutex<Tape>> { Shared.new_mutex<Tape>(Tape { turns: turns.clone() }) }
 
+pub layer OneSecret: harness.run_log.Secrets { fn all() -> Vec<str> { ["tok-secret"] } }
+
 pub layer Scripted(move turns: Vec<harness.model.Turn>): harness.model.Model, Script {
     let tape: Shared<Mutex<Tape>> = new_tape(turns)
     fn respond(request: harness.model.Request) -> harness.model.Turn fails { harness.model.Error } {
@@ -58,7 +60,7 @@ priv fn repository(base: str) needs { std.sys.Process, std.sys.Clock } fails { s
 priv fn options(base: str) -> harness.fix.Options {
     harness.fix.Options {
         project: "$base/repo/app", check: "sh tests/check.sh", protect: ["tests"], model: "m",
-        state_dir: "$base/state", secrets: ["tok-secret"],
+        state_dir: "$base/state",
     }
 }
 
@@ -68,7 +70,7 @@ priv fn ending(r: harness.fix.Report) -> str {
 
 /// How a run ended, or why it did not start.
 priv fn attempt(o: harness.fix.Options) -> str
-    needs { harness.model.Model, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random }
+    needs { harness.model.Model, harness.run_log.Secrets, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random }
 {
     try { ending(harness.fix.run(o)?) } catch { harness.fix.Error { message } => message }
 }
@@ -79,7 +81,7 @@ test "fixes on the first attempt and leaves the user's files alone" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([calls("read_file", [("path", "answer")]), edit("answer", "wrong", "right"), done()]) } {
+        provide { OneSecret, Scripted([calls("read_file", [("path", "answer")]), edit("answer", "wrong", "right"), done()]) } {
             let report = harness.fix.run(options(base))?
             assert ending(report) == "fixed"
             assert report.tokens == 210
@@ -101,7 +103,7 @@ test "fixes after a failed attempt, and hears why the first one failed" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([done(), edit("answer", "wrong", "right"), done()]) } {
+        provide { OneSecret, Scripted([done(), edit("answer", "wrong", "right"), done()]) } {
             assert ending(harness.fix.run(options(base))?) == "fixed"
             assert Script.asked()[1].input[1].contains("still fails")
         }
@@ -114,20 +116,20 @@ test "stops at each limit" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([]) } {
+        provide { OneSecret, Scripted([]) } {
             assert ending(harness.fix.run(options(base))?).contains("3 attempts")
             assert Script.asked().len() == 3
         }
-        provide { Scripted([shell("true"), shell("true"), shell("true")]) } {
+        provide { OneSecret, Scripted([shell("true"), shell("true"), shell("true")]) } {
             let few = harness.fix.Options { limits: harness.fix.Limits { tokens: 150 }, ..options(base) }
             assert ending(harness.fix.run(few)?).contains("150 tokens")
             assert Script.asked().len() == 2
         }
-        provide { Scripted([shell("sleep 613"), edit("answer", "wrong", "right"), done()]) } {
+        provide { OneSecret, Scripted([shell("sleep 613"), edit("answer", "wrong", "right"), done()]) } {
             let short = harness.fix.Options { limits: harness.fix.Limits { seconds: 2 }, ..options(base) }
             assert ending(harness.fix.run(short)?).contains("2 seconds")
         }
-        provide { Scripted([shell("sleep 614"), edit("answer", "wrong", "right"), done()]) } {
+        provide { OneSecret, Scripted([shell("sleep 614"), edit("answer", "wrong", "right"), done()]) } {
             let slow = harness.fix.Options { limits: harness.fix.Limits { command_seconds: 1 }, ..options(base) }
             assert ending(harness.fix.run(slow)?) == "fixed"
             assert Script.asked()[1].input[2].contains("ran out of time")
@@ -149,17 +151,17 @@ test "a change to a protected file is not a fix, however it was made" {
             "echo right > answer; rm tests/check.sh; echo true > tests/check.sh",
         ]
         for cheat in cheats {
-            provide { Scripted([shell(cheat)]) } {
+            provide { OneSecret, Scripted([shell(cheat)]) } {
                 assert ending(harness.fix.run(options(base))?).contains("3 attempts")
                 assert Script.asked()[2].input[3].contains("protected files changed")
             }
         }
-        provide { Scripted([edit("tests/check.sh", "grep", "true"), done()]) } {
+        provide { OneSecret, Scripted([edit("tests/check.sh", "grep", "true"), done()]) } {
             assert ending(harness.fix.run(options(base))?).contains("3 attempts")
             assert Script.asked()[1].input[2].contains("is protected")
         }
         // Harmless: the test left a cache that the project ignores.
-        provide { Scripted([shell("echo right > answer; mkdir tests/cache; echo x > tests/cache/x"), done()]) } {
+        provide { OneSecret, Scripted([shell("echo right > answer; mkdir tests/cache; echo x > tests/cache/x"), done()]) } {
             assert ending(harness.fix.run(options(base))?) == "fixed"
         }
     }
@@ -171,7 +173,7 @@ test "paths outside the project are refused and the run goes on" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([shell("ln -s $base leak"), calls("read_file", [("path", "leak/state")]), edit("../../x", "", "x"), calls("fly", []), edit("answer", "wrong", "right"), done()]) } {
+        provide { OneSecret, Scripted([shell("ln -s $base leak"), calls("read_file", [("path", "leak/state")]), edit("../../x", "", "x"), calls("fly", []), edit("answer", "wrong", "right"), done()]) } {
             assert ending(harness.fix.run(options(base))?) == "fixed"
             let last = Script.asked()[5].input.clone()
             assert last[4].contains("outside the project") && last[6].contains("outside the project")
@@ -186,7 +188,7 @@ test "secrets reach neither the model nor the run log" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([shell("printf 'tok-%s' secret")]) } {
+        provide { OneSecret, Scripted([shell("printf 'tok-%s' secret")]) } {
             let report = harness.fix.run(options(base))?
             assert Script.asked()[1].input[2].contains("[redacted]")
             let log = std.sys.Fs.read_text(report.log)?
@@ -203,7 +205,7 @@ test "refuses to start when the run could not be trusted or is not needed" {
         defer dir.close_quiet()
         let base = std.sys.Fs.resolve(dir.path())?
         repository(base)?
-        provide { Scripted([]) } {
+        provide { OneSecret, Scripted([]) } {
             assert attempt(harness.fix.Options { check: "true", ..options(base) }) == "nothing"
             assert attempt(harness.fix.Options { protect: ["test"], ..options(base) }) == "--protect test is not in the project"
             assert attempt(harness.fix.Options { project: base.clone(), ..options(base) }) == "$base is not in a Git repository"

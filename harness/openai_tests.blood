@@ -8,7 +8,7 @@ priv fn saved(client_id: str, scopes: Vec<str>) -> Credentials {
 }
 
 priv fn callback(query: str, client_id: str) -> str {
-    try { let g = read_callback(query, "s-1", client_id)?; "${g.code} ${g.client_id}" } catch { Error { message } => message }
+    try { let g = read_callback(query, "s-1", client_id)?; "${g.code} ${g.client_id}" } catch { Error { message, .. } => message }
 }
 
 test "the PKCE challenge matches the example in RFC 7636" {

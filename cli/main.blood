@@ -38,7 +38,7 @@ pub fn main() -> u8
             .Fix(options) => fix(options)?,
         }
     } catch {
-        harness.openai.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
+        harness.openai.Error { message, .. } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
         harness.fix.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
         usage => cli.report(usage),
     }
@@ -55,13 +55,11 @@ priv fn fix(options: Fix) -> u8
         if available.is_empty() { fail harness.fix.Error { message: "this account has no models to use" } }
         model = available[0].clone()
     }
-    let secrets: Vec<str> = []
-    if harness.openai.load()? is .Some(c) { secrets = [c.access_token.clone(), c.refresh_token.clone(), c.id_token.clone()] }
     std.sys.Stdio.eprintln("Using your ChatGPT plan with $model. Manage usage: https://chatgpt.com/settings/usage")
-    provide { harness.openai.Responses, harness.model.Model.Patient } {
+    provide { harness.openai.Responses, harness.openai.SavedTokens, harness.model.Model.Patient } {
         let report = harness.fix.run(harness.fix.Options {
             project: options.project.clone(), check: options.r#test.clone(), protect: options.protect.clone(),
-            model, secrets, state_dir: std.path.join(home, ".local/state/bluds"),
+            model, state_dir: std.path.join(home, ".local/state/bluds"),
         })?
         show(report)
     }

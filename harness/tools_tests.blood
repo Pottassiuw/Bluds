@@ -1,0 +1,87 @@
+namespace harness.tools_tests
+
+priv fn refusal(root: str, path: str, old: str, new: str) -> str needs { std.sys.Fs } {
+    try { harness.files.edit_file(root, ["tests"], path, old, new)?; "" } catch { harness.files.Refused { message } => message }
+}
+
+priv fn link(target: str, at: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.symlink(target, at)? }
+
+test "file tools stay inside the project" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bluds")?
+        defer dir.close_quiet()
+        let base = std.sys.Fs.resolve(dir.path())?
+        let root = std.path.join(base, "project")
+        std.sys.Fs.make_dir_all(std.path.join(root, "tests"))?
+        std.sys.Fs.make_dir_all(std.path.join(base, "project-other"))?
+        std.sys.write_text(std.path.join(base, "secret"), "s")?
+        std.sys.write_text(std.path.join(base, "project-other/x"), "s")?
+        std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\ntwo\n")?
+        std.sys.write_text(std.path.join(root, ".git"), "gitdir: x")?
+        std.sys.write_text(std.path.join(root, "tests/t.txt"), "t")?
+        link("../secret", std.path.join(root, "file-link"))?
+        link("..", std.path.join(root, "dir-link"))?
+        link("../made-by-bluds", std.path.join(root, "nowhere"))?
+        link("tests", std.path.join(root, "alias"))?
+
+        for path in ["../secret", std.path.join(base, "secret"), "file-link", "dir-link/secret", "dir-link/new", "nowhere", "../project-other/x"] {
+            assert refusal(root, path, "", "x").contains("outside the project")
+            let read = try { harness.files.read_file(root, path, .None, .None)? } catch { harness.files.Refused { message } => message }
+            assert read.contains("outside the project")
+        }
+        assert !std.sys.Fs.exists(std.path.join(base, "made-by-bluds"))?
+        for path in ["tests/t.txt", "tests/new.txt", "alias/t.txt", ".git", "./tests/../tests/t.txt"] {
+            assert refusal(root, path, "t", "x").contains("protected")
+        }
+
+        assert harness.files.read_file(root, "a.txt", .Some(2), .Some(2))? == "two"
+        assert refusal(root, "a.txt", "two", "x").contains("appears 2 times")
+        assert refusal(root, "a.txt", "three", "x").contains("not in a.txt")
+        assert refusal(root, "a.txt", "", "x").contains("already exists")
+        assert refusal(root, "a.txt", "one", "1").is_empty()
+        assert refusal(root, "new/b.txt", "", "b").is_empty()
+        assert harness.files.read_file(root, "a.txt", .None, .None)? == "1\ntwo\ntwo\n"
+        assert harness.files.read_file(root, "new/b.txt", .None, .None)? == "b"
+    }
+}
+
+test "a command returns its code and everything it printed" {
+    provide { std.sys.Host } {
+        let done = harness.shell.run("/", "pwd; echo err >&2; exit 3", 5)?
+        assert done.code is .Some(3)
+        assert done.output == "/\nerr\n"
+        assert harness.shell.run("/", "true", 5)?.passed()
+        assert harness.shell.run("/", "kill -9 $$$$", 5)?.code is .Some(137)
+    }
+}
+
+test "a command that runs too long is killed with the processes it started" {
+    provide { std.sys.Host } {
+        let started = std.sys.Clock.now()
+        let done = harness.shell.run("/", "sleep 611 & sleep 611", 1)?
+        assert done.code.is_none()
+        assert std.sys.Clock.now() - started < 3_000_000_000
+        assert harness.shell.run("/", "pgrep -fx 'sleep 611'", 5)?.code is .Some(1)
+    }
+}
+
+test "a process left in the background neither blocks nor survives" {
+    provide { std.sys.Host } {
+        let started = std.sys.Clock.now()
+        let done = harness.shell.run("/", "sleep 612 & echo done", 20)?
+        assert done.passed() && done.output == "done\n"
+        assert std.sys.Clock.now() - started < 3_000_000_000
+        assert harness.shell.run("/", "pgrep -fx 'sleep 612'", 5)?.code is .Some(1)
+    }
+}
+
+test "long output keeps both ends" {
+    provide { std.sys.Host } {
+        let done = harness.shell.run("/", "echo first; head -c 9000000 /dev/zero | tr '\\0' x; echo; echo last", 20)?
+        assert done.passed() && done.output.len() < 4_000_000
+        let short = harness.shell.clip(done.output, 32_768)
+        assert short.len() < 33_000
+        assert short.starts_with("first\n") && short.ends_with("last\n") && short.contains("bytes cut")
+        assert harness.shell.clip("ééééé", 4).contains("bytes cut")
+    }
+}

@@ -1,0 +1,83 @@
+/// The model's file tools. Every path is resolved first, so a symlink cannot lead outside the project.
+namespace harness.files
+
+/// Why a tool refused. The model reads this, so it says what to do instead.
+@derive(Show)
+pub struct Refused { pub message: str }
+
+const MAX_FILE_BYTES: u64 = 4_194_304
+
+/// The real location of `path`, which must be inside `root`. `root` is already resolved.
+/// The file may not exist yet, but whatever part of the path exists must stay inside.
+pub fn locate(root: str, path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    if path.is_empty() { fail Refused { message: "the path is empty" } }
+    let wanted = std.path.normalize(if std.path.is_abs(path) { path.clone() } else { std.path.join(root, path) })
+    let existing = wanted.clone()
+    let missing: Vec<str> = []
+    while !is_there(existing) {
+        let parent = std.path.parent(existing) catch { NotFound { .. } => fail outside(path) }
+        let names = existing.split("/")
+        missing.push(names[names.len() - 1].clone())
+        existing = parent
+    }
+    // Fails for a symlink that points nowhere, which writing would otherwise follow.
+    let real = std.sys.Fs.resolve(existing) catch { std.sys.IoError { .. } => fail outside(path) }
+    while (try missing.pop()).ok() is .Some(name) { real = std.path.join(real, name) }
+    if real != root && !real.starts_with("$root/") { fail outside(path) }
+    real
+}
+
+priv fn outside(path: str) -> Refused { Refused { message: "$path is outside the project" } }
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Lines `from` to `to`, counted from 1 and both included.
+pub fn read_file(root: str, path: str, from: Option<u64>, to: Option<u64>) -> str needs { std.sys.Fs } fails { Refused } {
+    let text = read_text(locate(root, path)?, path)?
+    if from.is_none() && to.is_none() { return text }
+    let lines = text.split("\n")
+    let first = std.num.max(from ?? 1, 1)
+    let last = std.num.min(to ?? lines.len(), lines.len())
+    if first > last { fail Refused { message: "$path has ${lines.len()} lines, so that range is empty" } }
+    std.text.join(lines.slice(first - 1, last), "\n")
+}
+
+/// Replaces the one place where `old` appears. An empty `old` creates a new file.
+pub fn edit_file(root: str, protected: Vec<str>, path: str, old: str, new: str) needs { std.sys.Fs } fails { Refused } {
+    let real = locate(root, path)?
+    if is_protected(root, protected, real) { fail Refused { message: "$path is protected. Fix the problem without changing it" } }
+    if old.is_empty() {
+        if is_there(real) { fail Refused { message: "$path already exists. Give the exact text to replace" } }
+        let parent = std.path.parent(real) catch { NotFound { .. } => fail outside(path) }
+        try {
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.write_text(real, new)?
+        } catch { std.sys.IoError { .. } => fail Refused { message: "could not create $path" } }
+        return
+    }
+    let text = read_text(real, path)?
+    let count = std.text.count(text, old)
+    if count == 0 { fail Refused { message: "that text is not in $path. Read the file again" } }
+    if count > 1 { fail Refused { message: "that text appears $count times in $path. Include more of the lines around it" } }
+    std.sys.write_text(real, text.replace(old, new)) catch { std.sys.IoError { .. } => fail Refused { message: "could not write $path" } }
+}
+
+/// `.git` is always protected, because git on the host runs commands named in its settings.
+priv fn is_protected(root: str, protected: Vec<str>, real: str) -> bool {
+    if std.path.relative(root, real).split("/").contains(".git") { return true }
+    for path in protected {
+        let guarded = std.path.join(root, path)
+        if real == guarded || real.starts_with("$guarded/") { return true }
+    }
+    false
+}
+
+priv fn read_text(real: str, path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read_regular_bounded(real, MAX_FILE_BYTES) catch {
+        std.sys.IoError { .. } => fail Refused { message: "could not read $path. It must be an existing file of at most 4 MB" }
+    }
+    bytes.to_str() catch { std.Malformed { .. } => fail Refused { message: "$path is not a text file" } }
+}

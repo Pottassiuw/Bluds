@@ -1,0 +1,39 @@
+/// One JSON object per line, readable only by the owner.
+namespace harness.run_log
+
+pub struct RunLog { pub path: str }
+
+/// Text that must reach neither the model nor the log, such as access tokens.
+/// It is asked for each time, because a sign-in can be renewed in the middle of a run.
+pub service Secrets { fn all() -> Vec<str>; }
+
+pub fn create(state_dir: str, run_id: str) -> RunLog needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(state_dir, "runs")
+    if !std.sys.Fs.exists(dir)? {
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+    }
+    let path = std.path.join(dir, "$run_id.jsonl")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    std.sys.Fs.close(move file)?
+    RunLog { path }
+}
+
+/// Replaces every secret in `text`.
+pub fn redact(text: str) -> str needs { Secrets } {
+    let clean = text.clone()
+    for secret in Secrets.all() {
+        if !secret.is_empty() { clean = clean.replace(secret, "[redacted]") }
+    }
+    clean
+}
+
+/// Adds a line. Each value in `fields` is already JSON.
+pub fn RunLog.write(log: RunLog, kind: str, fields: Vec<(str, str)>) needs { Secrets, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let line = "{\"at\":${std.json.encode(std.time.format_rfc3339(std.sys.Clock.wall()))},\"kind\":${std.json.encode(kind)}"
+    for field in fields { line.push(",${std.json.encode(field.0)}:${field.1}") }
+    line.push("}\n")
+    let file = std.sys.Fs.open(log.path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, redact(line))?
+}

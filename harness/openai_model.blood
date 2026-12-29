@@ -1,0 +1,156 @@
+/// The Responses API with a ChatGPT plan.
+/// https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
+namespace harness.openai
+
+/// Seconds an access token must still have when a request starts.
+const TOKEN_MARGIN: i64 = 300
+
+pub layer Responses: harness.model.Attempt needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    fn once(request: harness.model.Request) -> harness.model.Turn fails { harness.model.Error } {
+        let token = usable_token(TOKEN_MARGIN)?
+        let stream = harness.curl.open(harness.curl.Request {
+            url: "$API/responses", bearer: token, content_type: "application/json",
+            body: request_body(request), max_seconds: request.max_seconds,
+        }) catch { e => fail .Unavailable { message: e.message } }
+        let status = stream.status
+        let request_id = stream.request_id.clone()
+        if status != 200 {
+            let body = harness.curl.read_rest(move stream) catch { e => fail .Unavailable { message: e.message } }
+            fail refusal(status, error_code(body), request_id)
+        }
+        defer harness.curl.close(move stream)
+        let answer = Answer {}
+        while true {
+            let event = harness.curl.next_event(mut stream) catch { e => fail .Unavailable { message: e.message } }
+            let .Some(data) = event else { break }
+            if answer.add(data, request_id)? { return answer.turn.clone() }
+        }
+        fail .Unavailable { message: "the answer ended early" }
+    }
+    // Longer than any token lives, so this always asks for a new one.
+    fn renew() fails { harness.model.Error } { let _ = usable_token(1_000_000)? }
+}
+
+priv fn usable_token(margin: i64) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { harness.model.Error }
+{
+    let credentials = fresh(margin) catch {
+        Error { message, temporary } => {
+            if temporary { fail harness.model.Error.Unavailable { message } }
+            fail harness.model.Error.Refused { message }
+        }
+    }
+    credentials.access_token
+}
+
+/// The tokens on disk right now.
+pub layer SavedTokens: harness.run_log.Secrets needs { std.sys.Env, std.sys.Fs } {
+    fn all() -> Vec<str> {
+        let saved = load() catch { Error { .. } => return [] }
+        let .Some(c) = saved else { return [] }
+        [c.access_token.clone(), c.refresh_token.clone(), c.id_token.clone()]
+    }
+}
+
+/// The models this account may use, best first according to OpenAI.
+pub fn models() -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { Error }
+{
+    let token = fresh(TOKEN_MARGIN)?.access_token
+    let reply = harness.curl.send(harness.curl.Request { url: "$API/models", bearer: token }) catch {
+        e => fail Error { message: "could not reach OpenAI: ${e.message}" }
+    }
+    if reply.status != 200 {
+        fail Error { message: "could not list the models: status ${reply.status}, ${error_code(reply.body)}, request ${reply.request_id}" }
+    }
+    listed_models(reply.body)
+}
+
+pub fn listed_models(body: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let root = std.json.Value.parse(body) catch { std.json.Bad { .. } => return names }
+    let .Some(list) = root.get_view("models") else { return names }
+    for i in 0..list.len() {
+        let .Some(model) = list.at_view(i) else { continue }
+        if text_field(model, "visibility") == "list" { names.push(text_field(model, "slug")) }
+    }
+    names
+}
+
+pub fn request_body(request: harness.model.Request) -> str {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"model\":")
+    std.json.push_str(mut body, request.model)
+    body.push_str(",\"instructions\":")
+    std.json.push_str(mut body, request.instructions)
+    body.push_str(",\"input\":[")
+    body.push_str(std.text.join(request.input, ","))
+    body.push_str("],\"tools\":")
+    body.push_str(request.tools)
+    body.push_str(",\"store\":false,\"stream\":true}")
+    body.to_str() ?? ""
+}
+
+/// An answer being put together from its events.
+pub struct Answer { pub turn: harness.model.Turn = harness.model.Turn {} }
+
+/// Adds one event. Returns true when the answer is complete.
+pub fn Answer.add(mut a: Answer, data: str, request_id: str) -> bool fails { harness.model.Error } {
+    let event = std.json.Value.parse(data) catch { std.json.Bad { .. } => return false }
+    let kind = text_field(event, "type")
+    if kind == "response.output_item.done" {
+        // Sent back byte for byte: reasoning items are encrypted and must not change.
+        let item = std.json.Cursor.new(data).field("item") catch { std.json.Bad { .. } => return false }
+        let raw = item.raw() catch { std.json.Bad { .. } => return false }
+        a.turn.items.push(std.text.from_utf8_lossy(raw))
+        if event.get_view("item") is .Some(value) { add_item(mut a.turn, value) }
+        return false
+    }
+    if kind == "response.completed" {
+        if event.get_view("response") is .Some(response) {
+            if response.get_view("usage") is .Some(usage) {
+                if usage.get_view("total_tokens") is .Some(total) { a.turn.tokens = total.as_u64() ?? 0 }
+            }
+        }
+        return true
+    }
+    // A plan limit can arrive here, after the request was accepted with status 200.
+    if kind == "error" { fail refusal(200, error_code(data), request_id) }
+    if kind == "response.failed" {
+        let code = "no error code"
+        if event.get_view("response") is .Some(response) {
+            if response.get_view("error") is .Some(error) { code = text_field(error, "code") }
+        }
+        fail refusal(200, code, request_id)
+    }
+    if kind == "response.incomplete" { fail .Refused { message: "the answer was cut short, request $request_id" } }
+    false
+}
+
+priv fn add_item(mut turn: harness.model.Turn, item: std.json.Value) {
+    let kind = text_field(item, "type")
+    if kind == "function_call" {
+        turn.calls.push(harness.model.Call {
+            id: text_field(item, "call_id"), name: text_field(item, "name"), arguments: text_field(item, "arguments"),
+        })
+    }
+    if kind == "message" {
+        let .Some(parts) = item.get_view("content") else { return }
+        for i in 0..parts.len() {
+            if parts.at_view(i) is .Some(part) { turn.text.push(text_field(part, "text")) }
+        }
+    }
+}
+
+/// https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
+pub fn refusal(status: u64, code: str, request_id: str) -> harness.model.Error {
+    if code == "subscription_sharing_usage_limit_exceeded" { return .LimitReached }
+    if status == 401 { return .SignedOut }
+    let what = "status $status, $code, request $request_id"
+    if status == 503 || code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" || code == "server_error" {
+        return .Unavailable { message: what }
+    }
+    .Refused { message: what }
+}

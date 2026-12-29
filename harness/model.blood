@@ -1,0 +1,85 @@
+/// What the loop needs from a model, whichever provider answers.
+namespace harness.model
+
+pub struct Request {
+    pub model: str
+    pub instructions: str
+    /// Every item of the conversation so far, each one a JSON object. Nothing is kept by the provider.
+    pub input: Vec<str>
+    /// The tool definitions, as a JSON list.
+    pub tools: str
+    pub max_seconds: u64
+}
+
+pub struct Call { pub id: str, pub name: str, pub arguments: str }
+
+/// One complete answer.
+pub struct Turn {
+    /// The items to send back in the next request, unchanged.
+    pub items: Vec<str> = []
+    pub calls: Vec<Call> = []
+    pub text: str = ""
+    /// Input plus output.
+    pub tokens: u64 = 0
+}
+
+pub enum Error {
+    /// The sign-in no longer works.
+    SignedOut
+    LimitReached
+    /// Worth trying again.
+    Unavailable { message: str }
+    /// Trying again would not help.
+    Refused { message: str }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .SignedOut => "the sign-in expired. Run `bluds login`",
+        .LimitReached => "your ChatGPT plan reached its usage limit. See https://chatgpt.com/settings/usage",
+        .Unavailable { message } => "OpenAI is not available: $message",
+        .Refused { message } => "OpenAI refused the request: $message",
+    }
+}
+
+pub service Model { fn respond(request: Request) -> Turn fails { Error }; }
+
+/// One try at a request, without retries.
+pub service Attempt {
+    fn once(request: Request) -> Turn fails { Error };
+    /// Replaces an access token that stopped working.
+    fn renew() fails { Error };
+}
+
+const RETRIES: u64 = 3
+
+/// Renews the sign-in once, and tries again up to 3 times with growing delays while the provider is unavailable.
+pub layer Model.Patient: Model needs { Attempt, std.sys.Clock } {
+    fn respond(request: Request) -> Turn fails { Error } {
+        let deadline = std.sys.Clock.now() + request.max_seconds * 1_000_000_000
+        let renewed = false
+        let retries: u64 = 0
+        loop {
+            // What is left, so that trying again cannot outlast the run.
+            let left = (deadline - std.num.min(std.sys.Clock.now(), deadline)) / 1_000_000_000
+            match try Attempt.once(Request { max_seconds: std.num.max(left, 1), ..request.clone() }) {
+                .Ok(turn) => return turn.clone(),
+                .Err(error) => {
+                    if error is .SignedOut && !renewed {
+                        renewed = true
+                        Attempt.renew()?
+                        continue
+                    }
+                    let delay: u64 = 2 << retries
+                    let late = std.sys.Clock.now() + delay * 1_000_000_000 >= deadline
+                    if error is .Unavailable && retries < RETRIES && !late {
+                        retries += 1
+                        std.sys.Clock.sleep(std.time.seconds(delay.to_i64()))
+                        continue
+                    }
+                    fail error.clone()
+                }
+            }
+        }
+    }
+}

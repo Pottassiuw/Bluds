@@ -65,7 +65,7 @@ A run stops at the first limit it reaches. These defaults are starting values, t
 | `edit_file` | Replaces one exact piece of text, or creates a file | The same, protected paths, and text that is missing or appears more than once |
 | `run_command` | Runs a shell command in the worktree and returns output and exit code | Nothing |
 
-`run_command` can also change protected files, so step 6 compares their contents with the starting commit.
+`run_command` can also change protected files, so step 6 compares their contents with the starting commit, using a private Git index. New files that `.gitignore` hides are not reported, because test runs leave caches there.
 
 ### OpenAI sign-in
 
@@ -89,7 +89,7 @@ We use OpenAI's preview flow for [open-source and locally hosted apps](https://d
 | Response | Action |
 |---|---|
 | Expired token | Refresh once and retry. If that fails, ask for `bluds login` |
-| Plan usage limit | Stop and link to the ChatGPT usage page |
+| Plan usage limit, which can also arrive inside a stream that started with status 200 | Stop and link to the ChatGPT usage page |
 | Temporary failure (`503`, network) | Retry up to 3 times with growing delays |
 | Anything else | Stop and show the status, error code and request ID |
 

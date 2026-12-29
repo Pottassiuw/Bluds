@@ -43,7 +43,7 @@ These are targets to test, not measured results:
 ### Linked machines
 
 - One daemon links all of the owner's machines, with [no Bluds account](adr/0007-one-daemon-links-the-owners-machines.md) in phases 2 and 3. Other machines join as runners.
-- Any of the owner's machines can run the daemon. If the server fails, [another machine can take over](adr/0008-another-machine-can-take-over.md). Only one daemon is active at a time.
+- Any of the owner's machines can run the daemon. If the server fails, [another machine can take over](adr/0008-another-machine-can-take-over.md). Runners obey only one daemon at a time.
 - The takeover is automatic with three or more always-on machines. With fewer, the owner confirms it with one command. Copying and the manual takeover come in phase 3, and the automatic one right after.
 - A machine joins with a single-use code that expires after 10 minutes, then uses its own key. The owner can revoke that key from the CLI, which pauses the machine's runs.
 - One view shows machines, bots, tasks, queues, costs and approvals, and which machine each run is on.

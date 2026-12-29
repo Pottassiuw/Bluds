@@ -1,0 +1,42 @@
+/// Tokens signed once with a throwaway key that was then deleted. `exp` is 2000.
+namespace harness.openai
+
+priv const KEYS: str = "{\"keys\": [{\"kty\": \"RSA\", \"kid\": \"k1\", \"alg\": \"RS256\", \"n\": \"lFOrDg0VSOwsjN7CgDxibHrzn6HBSMhs8P3NUp8aQwM7qnMn3cGyK5ifhCfG1uYmXqTNKRzX9DNF-FvosdwfTTrTqJIFLufRPJQqLLlwkgHpOyFh9OlZgSetvwrAzjfxY1byq9SyKIEPF8AjI0e-CfwHOjI9R-DSc76jpbFDNBVonUPwS7Q522FSBawpLNLY2Z5bJTg8q0_ew2bq0oK2pQALTCzU8fqRYLk6vsO7EiUzG1M-ft-gnXYewBlijWAovWJ3mtLe-c-6xS54ps-rAEHC4RAJJ3O86eU-wp60Wb8WpGUGoCzXKBCwIiTrv3Vbs2LTIGAcydTjTKaIX15tgw\", \"e\": \"AQAB\"}]}"
+priv const PEM: str = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlFOrDg0VSOwsjN7CgDxi\nbHrzn6HBSMhs8P3NUp8aQwM7qnMn3cGyK5ifhCfG1uYmXqTNKRzX9DNF+Fvosdwf\nTTrTqJIFLufRPJQqLLlwkgHpOyFh9OlZgSetvwrAzjfxY1byq9SyKIEPF8AjI0e+\nCfwHOjI9R+DSc76jpbFDNBVonUPwS7Q522FSBawpLNLY2Z5bJTg8q0/ew2bq0oK2\npQALTCzU8fqRYLk6vsO7EiUzG1M+ft+gnXYewBlijWAovWJ3mtLe+c+6xS54ps+r\nAEHC4RAJJ3O86eU+wp60Wb8WpGUGoCzXKBCwIiTrv3Vbs2LTIGAcydTjTKaIX15t\ngwIDAQAB\n-----END PUBLIC KEY-----\n"
+priv const GOOD: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6WyJvYWlhcHBfdGVzdCJdLCJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibi0xIiwiZXhwIjoyMDAwLCJpYXQiOjEwMDB9.k5jzAgjJKaKFvrdDhZbGVPa1uTfIqSXn6765YC-u5j8EEvgMYAbLZrsJd4VQOuDfike1XSAkGrd9Z-yGb-vVAey7kd3RSmniSOzWVpdvwddAM4E3DPw3mE5DYIIUiQNoyNGJe3RRxZIB8Ua-W8QvHS2y7ieE4TEDuTzEvHJBSe1nSzRR9R3bP2c7mc2IWVCoFo3oH5kLuz0ADvpiKNbHHx_O5UmU-S_Eeh1rrVb39zqFJhC5MFWMJj9JElgvPEs-a6SoiAyMkubY0B-vhK6d-4J0THTayWUyS10Wz9SYUUY8noiWKuY7P7ptRdJKsPvZiG87mj1gcYtr1bqORLj-QQ"
+priv const ONE_AUDIENCE: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6Im9haWFwcF90ZXN0Iiwic3ViIjoidXNlci0xIiwiZW1haWwiOiJhbmFAZXhhbXBsZS5jb20iLCJub25jZSI6Im4tMSIsImV4cCI6MjAwMCwiaWF0IjoxMDAwfQ.iQVlejtlIG12VcB4zoWksUYZsGUyAj4sxllwSK8LKoHDVtrQd6iE8BRHnury78VxXObzzGO9YJhxR74FXPelfzDNV5oHvQlWyQQ6rMR2kFLKtHpflg_0cth6dX-v8LaX6IlgKarl2KQ3c1g4TkxUkncNQX8JeC51fO5cXn2q7gL12PXLHa8-iAScvoZesXJPJ0vpiQ4uwIwLJeNlLsnWWiMoN8nfuGlHuE-rhiOrPHcGBRzkz-fbdXmUYJunEoffVlI56Wvzl5Wx10xNoi0S7OtM2gpfYK6x9cCX6CWBmxIh6Bb-pPJ9kK0PSs-UZXD6gVwaFtxHebCTf9ZdUZNP6g"
+priv const TWO_AUDIENCES: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6WyJvYWlhcHBfdGVzdCIsIm90aGVyIl0sInN1YiI6InVzZXItMSIsImVtYWlsIjoiYW5hQGV4YW1wbGUuY29tIiwibm9uY2UiOiJuLTEiLCJleHAiOjIwMDAsImlhdCI6MTAwMH0.hNl61OeWQS6RH2H1ncqtN8jLasORJ1C7ard1yIIzUb61CH4XxcMVO-SMimmclTeFMr2-U-wTZ6JITbMgoJuW_j6rB_Nq3V6grFypNgr7zlVPsrWgyxwbbf9srsf_if5MX1zkCxdkLh3pUJuPpqtLDLLT9IWrCQM41DbRPqpdmOYUYhsc8kM3GTxY3gGQQiQDXYsSQBsIiNfVrz0L-PmUkmyfiLsKEK_HGaZZjI8Kfqg7XT3V0t5W-gFGNMIAsMeeInod9DQ5Vi0xIpfK1iKfcfjkXmT0Q9qScb5CA8M0rFEDjqMZsMiVCGyqY7vT_LioKXBybP8BC5eJnf1tgIegJw"
+priv const OTHER_ISSUER: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZSIsImF1ZCI6WyJvYWlhcHBfdGVzdCJdLCJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibi0xIiwiZXhwIjoyMDAwLCJpYXQiOjEwMDB9.jp-SROPF5Br_or_sCCqkdJ8aGHRIDQkx1ktvgvi193Ad6HS0vDpy4XoPmKpuncVwd-9xy8SejPIGtXJRaeU2OQ7qO447NpjylhFaBDb3F7cnmO4jsDVDtdEJGMMJ3vTETosT_Z2i_XwdcxsPiUWMUJRUYc9MPugZsaPhE1NqiNflMvNdInQ7QSmPqbDaEwrX-9VD0E-zMm5D_Q0f44RGPgenLOrCN-_x4moMqdMDqjWxGT8XNuLGrgZTDzVD1xinpaAtphQ827nNokplaHxqhsxP2vqJZrFkgeS0AlFz5PC_lksrrOLdGhspoJpquaNBZvVeSsvoSohE_oMZ0t-NPg"
+priv const FORGED: str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiAiaHR0cHM6Ly9hdXRoLm9wZW5haS5jb20iLCAiYXVkIjogWyJvYWlhcHBfdGVzdCJdLCAic3ViIjogInVzZXItMiIsICJlbWFpbCI6ICJhbmFAZXhhbXBsZS5jb20iLCAibm9uY2UiOiAibi0xIiwgImV4cCI6IDIwMDAsICJpYXQiOiAxMDAwfQ.k5jzAgjJKaKFvrdDhZbGVPa1uTfIqSXn6765YC-u5j8EEvgMYAbLZrsJd4VQOuDfike1XSAkGrd9Z-yGb-vVAey7kd3RSmniSOzWVpdvwddAM4E3DPw3mE5DYIIUiQNoyNGJe3RRxZIB8Ua-W8QvHS2y7ieE4TEDuTzEvHJBSe1nSzRR9R3bP2c7mc2IWVCoFo3oH5kLuz0ADvpiKNbHHx_O5UmU-S_Eeh1rrVb39zqFJhC5MFWMJj9JElgvPEs-a6SoiAyMkubY0B-vhK6d-4J0THTayWUyS10Wz9SYUUY8noiWKuY7P7ptRdJKsPvZiG87mj1gcYtr1bqORLj-QQ"
+priv const UNSIGNED: str = "eyJhbGciOiAibm9uZSIsICJraWQiOiAiazEifQ.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6WyJvYWlhcHBfdGVzdCJdLCJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibi0xIiwiZXhwIjoyMDAwLCJpYXQiOjEwMDB9."
+
+priv fn why(token: str, client_id: str, nonce: str, now: i64) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
+{
+    try { let who = verify_id_token(token, KEYS, client_id, nonce, now)?; "${who.subject} ${who.email}" } catch { Error { message, .. } => message }
+}
+
+test "a key set entry becomes the same key file openssl writes" {
+    let key = std.json.Value.parse(KEYS)?.get("keys")?.at(0)?
+    assert rsa_pem(key.get("n")?.as_str() ?? "", key.get("e")?.as_str() ?? "")? == PEM
+}
+
+test "a token is accepted only for this app, this sign-in and before it expires" {
+    provide { std.sys.Host } {
+        assert why(GOOD, "oaiapp_test", "n-1", 1999) == "user-1 ana@example.com"
+        assert why(ONE_AUDIENCE, "oaiapp_test", "n-1", 1999) == "user-1 ana@example.com"
+        assert why(GOOD, "oaiapp_other", "n-1", 1999).contains("made for another app")
+        assert why(TWO_AUDIENCES, "oaiapp_test", "n-1", 1999).contains("made for another app")
+        assert why(GOOD, "oaiapp_test", "n-2", 1999).contains("made for another sign-in")
+        assert why(GOOD, "oaiapp_test", "n-1", 2000).contains("expired")
+        assert why(OTHER_ISSUER, "oaiapp_test", "n-1", 1999).contains("wrong issuer")
+    }
+}
+
+test "a changed or unsigned token is refused" {
+    provide { std.sys.Host } {
+        assert why(FORGED, "oaiapp_test", "n-1", 1999).contains("wrong signature")
+        assert why(UNSIGNED, "oaiapp_test", "n-1", 1999).contains("unexpected algorithm")
+        assert why("a.b", "oaiapp_test", "n-1", 1999).contains("wrong shape")
+    }
+}

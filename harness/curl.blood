@@ -1,0 +1,166 @@
+/// HTTPS requests through the `curl` program, because Blood's TLS is unaudited (ADR 0002).
+namespace harness.curl
+
+pub struct Request {
+    url: str
+    bearer: str = ""
+    content_type: str = ""
+    /// A request with a body is a POST.
+    body: str = ""
+    /// At least 1, because curl reads 0 as no limit.
+    max_seconds: u64 = 60
+}
+
+/// The request never reached an answer: no network, a timeout, or no `curl`.
+@derive(Show)
+pub struct Unreachable { message: str }
+
+pub struct Reply { status: u64, request_id: str, body: str }
+
+/// An answer that is still arriving.
+pub struct Stream {
+    pub status: u64
+    pub request_id: str
+    priv child: std.sys.IoChild
+    priv unread: std.bytes.Bytes
+}
+
+/// Sends `request` and waits for the whole answer.
+pub fn send(request: Request) -> Reply needs { std.sys.Process } fails { Unreachable } {
+    let stream = open(request)?
+    let status = stream.status
+    let request_id = stream.request_id.clone()
+    let body = read_rest(move stream)?
+    Reply { status, request_id, body }
+}
+
+/// Sends `request` and returns as soon as the headers arrive.
+pub fn open(request: Request) -> Stream needs { std.sys.Process } fails { Unreachable } {
+    let command = std.sys.command("curl")
+    let options = [
+        "-q", "--config", "-", "--silent", "--show-error", "--include", "--no-buffer",
+        "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "30",
+        "--max-time", "${std.num.max(request.max_seconds, 1)}",
+    ]
+    for option in options {
+        std.sys.arg(mut command, option)
+    }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+    }) catch { e => fail Unreachable { message: "could not start curl: $e" } }
+    // Arguments are visible to other users of the machine, so everything goes in over stdin.
+    let sent = try child.write_all(config(request))
+    child.close_stdin()
+    let unread = std.bytes.Bytes.new()
+    while true {
+        if take_head(mut unread) is .Some(head) {
+            return Stream { status: head.status, request_id: head.request_id, child, unread }
+        }
+        let n = child.read_stdout_some(mut unread) ?? 0
+        if n == 0 { break }
+    }
+    let _ = sent
+    fail Unreachable { message: reason(move child) }
+}
+
+/// The data of the next server-sent event, or `.None` when the stream ends.
+pub fn next_event(mut stream: Stream) -> Option<str> fails { Unreachable } {
+    loop {
+        if take_event(mut stream.unread) is .Some(data) { return .Some(data) }
+        let n = stream.child.read_stdout_some(mut stream.unread) catch {
+            e => fail Unreachable { message: "the answer was cut: $e" }
+        }
+        if n == 0 { return .None }
+    }
+}
+
+/// Reads what is left of the answer.
+pub fn read_rest(move stream: Stream) -> str needs { std.sys.Process } fails { Unreachable } {
+    let Stream { child, unread, .. } = move stream
+    while (child.read_stdout_some(mut unread) ?? 0) > 0 {}
+    let message = reason(move child)
+    if !message.is_empty() { fail Unreachable { message } }
+    unread.to_str() catch { _ => fail Unreachable { message: "the answer is not text" } }
+}
+
+/// Stops an answer that is no longer needed.
+pub fn close(move stream: Stream) needs { std.sys.Process } {
+    let Stream { child, .. } = move stream
+    child.abort()
+}
+
+/// Reaps curl. Returns an empty string on success and curl's own message otherwise.
+priv fn reason(move child: std.sys.IoChild) -> str needs { std.sys.Process } {
+    let output = child.close() catch { e => return "curl failed: $e" }
+    if output.status is .Code(0) { return "" }
+    let message = output.stderr.trim()
+    if message.is_empty() { "curl failed: ${output.status}" } else { message }
+}
+
+/// The request as a curl config file.
+pub fn config(request: Request) -> str {
+    let text = ""
+    push_option(mut text, "url", request.url)
+    if !request.bearer.is_empty() {
+        push_option(mut text, "header", "Authorization: Bearer ${request.bearer}")
+    }
+    if !request.content_type.is_empty() {
+        push_option(mut text, "header", "Content-Type: ${request.content_type}")
+    }
+    if !request.body.is_empty() { push_option(mut text, "data-raw", request.body) }
+    text
+}
+
+priv fn push_option(mut text: str, name: str, value: str) {
+    text.push(name)
+    text.push(" = \"")
+    text.push(value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r"))
+    text.push("\"\n")
+}
+
+pub struct Head { status: u64, request_id: str }
+
+/// Removes the response headers from the front of `unread`, skipping `100 Continue`.
+pub fn take_head(mut unread: std.bytes.Bytes) -> Option<Head> {
+    loop {
+        let .Some(end) = find(unread.view_of(), "\r\n\r\n") else { return .None }
+        let text = std.text.from_utf8_slice(unread.view_of()[0..end]) ?? ""
+        unread.consume(end + 4)
+        let lines = text.split("\r\n")
+        let words = lines[0].split(" ")
+        let status = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        if status >= 100 && status < 200 { continue }
+        let request_id = ""
+        for line in lines {
+            let header = std.text.split_once(line, ":") catch { NotFound { .. } => continue }
+            if std.text.eq_ignore_ascii_case(header.before, "x-request-id") { request_id = header.after.trim() }
+        }
+        return .Some(Head { status, request_id })
+    }
+}
+
+/// Removes one server-sent event from the front of `unread` and returns its data.
+/// Events without data, such as keep-alive comments, are skipped.
+pub fn take_event(mut unread: std.bytes.Bytes) -> Option<str> {
+    let data = ""
+    let start: u64 = 0
+    loop {
+        let .Some(length) = find(unread.view_of()[start..unread.len()], "\n") else { return .None }
+        let line = (std.text.from_utf8_slice(unread.view_of()[start..start + length]) ?? "").trim()
+        start += length + 1
+        if line.starts_with("data:") {
+            if !data.is_empty() { data.push("\n") }
+            data.push(line[5..line.len()].trim())
+        } else if line.is_empty() {
+            let found = !data.is_empty()
+            unread.consume(start)
+            start = 0
+            if found { return .Some(data) }
+        }
+    }
+}
+
+priv fn find(bytes: [u8], what: str) -> Option<u64> {
+    let at = std.bytes.find(bytes, 0, bytes.len, what)
+    if at < bytes.len { .Some(at) } else { .None }
+}

@@ -1,0 +1,83 @@
+namespace harness.openai
+
+priv fn saved(client_id: str, scopes: Vec<str>) -> Credentials {
+    Credentials {
+        subject: "user-1", email: "ana@example.com", client_id: client_id.clone(), host_id: "urn:uuid:h",
+        id_token: "id", access_token: "access", refresh_token: "refresh", scopes: scopes.clone(), expires_at: 2000,
+    }
+}
+
+priv fn callback(query: str, client_id: str) -> str {
+    try { let g = read_callback(query, "s-1", client_id)?; "${g.code} ${g.client_id}" } catch { Error { message, .. } => message }
+}
+
+test "the PKCE challenge matches the example in RFC 7636" {
+    assert challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "form values are escaped" {
+    assert form([("a", "x y&z"), ("b", "http://h/?q=1")]) == "a=x%20y%26z&b=http%3A%2F%2Fh%2F%3Fq%3D1"
+}
+
+test "the first sign-in registers Bluds and later ones reuse the registration" {
+    provide { std.sys.Host } {
+        let first = begin("urn:uuid:h", .None)?
+        assert first.url.contains("client_id=dynamic_agent_client&")
+        assert first.url.contains("agent_name_hint=Bluds")
+        assert first.url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A")
+        assert !first.url.contains(first.verifier)
+        cancel(move first)
+        let again = begin("urn:uuid:h", .Some(saved("oaiapp_1", [PLAN_SCOPE.clone()])))?
+        assert again.url.contains("client_id=oaiapp_1&")
+        assert !again.url.contains("agent_name_hint")
+        assert !again.url.contains("prompt=consent")
+        cancel(move again)
+        let declined = begin("urn:uuid:h", .Some(saved("oaiapp_1", ["openid"])))?
+        assert declined.url.contains("prompt=consent")
+        cancel(move declined)
+    }
+}
+
+test "a callback counts only for the attempt that started it" {
+    assert callback("code=c+1&state=s-1&client_id=oaiapp_1", NEW_CLIENT) == "c 1 oaiapp_1"
+    assert callback("code=c&state=s-1", "oaiapp_1") == "c oaiapp_1"
+    assert callback("code=c&state=s-2&client_id=oaiapp_1", NEW_CLIENT).contains("does not belong")
+    assert callback("code=c&client_id=oaiapp_1", NEW_CLIENT).contains("does not belong")
+    assert callback("code=c&state=s-1", NEW_CLIENT).contains("did not finish registering")
+    assert callback("code=c&state=s-1&client_id=dynamic_agent_client", NEW_CLIENT).contains("did not finish registering")
+    assert callback("code=c&state=s-1&client_id=oaiapp_2", "oaiapp_1").contains("different registration")
+    assert callback("error=access_denied&state=s-1", NEW_CLIENT).contains("declined")
+}
+
+test "only the callback path carries an answer" {
+    assert callback_query("GET /auth/callback?code=c HTTP/1.1\r\nHost: x\r\n\r\n") == .Some("code=c")
+    assert callback_query("GET /favicon.ico?code=c HTTP/1.1\r\n\r\n").is_none()
+    assert callback_query("POST /auth/callback?code=c HTTP/1.1\r\n\r\n").is_none()
+    assert callback_query("").is_none()
+}
+
+test "error codes are found in both shapes OpenAI uses" {
+    assert error_code("{\"error\":\"invalid_grant\"}") == "invalid_grant"
+    assert error_code("{\"error\":{\"code\":\"token_expired\"}}") == "token_expired"
+    assert error_code("<html>") == "no error code"
+}
+
+test "credentials are private on disk and come back whole" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bluds")?
+        let home = dir.path()
+        defer dir.close_quiet()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            assert load()?.is_none()
+            save(saved("oaiapp_1", [PLAN_SCOPE.clone()]))?
+            let .Some(back) = load()? else { assert false; return }
+            assert back.client_id == "oaiapp_1" && back.allows_plan()
+            assert host_id()? == host_id()?
+            let settings = std.path.join(home, ".config/bluds")
+            assert std.sys.Fs.stat(settings)?.mode & 0o777 == 0o700
+            assert std.sys.Fs.stat(std.path.join(settings, "openai.json"))?.mode & 0o777 == 0o600
+            assert std.sys.Fs.stat(std.path.join(settings, "host-id"))?.mode & 0o777 == 0o600
+        }
+    }
+}

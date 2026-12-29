@@ -1,0 +1,71 @@
+/// Phase 1, step 2: streams one answer with a ChatGPT plan. Deleted once `bluds fix` does this.
+namespace stream_spike
+
+const API: str = "https://api.openai.com/v1"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try { run()? } catch {
+        harness.openai.Error { message, .. } => { std.sys.Stdio.eprintln(message); 2 },
+        harness.curl.Unreachable { message } => { std.sys.Stdio.eprintln(message); 2 },
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("unexpected JSON"); 2 },
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+priv fn run() -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { harness.openai.Error, harness.curl.Unreachable, std.json.Bad, std.sys.IoError }
+{
+    let token = harness.openai.fresh(300)?.access_token
+    let models = harness.curl.send(harness.curl.Request { url: "$API/models", bearer: token.clone() })?
+    if models.status != 200 { return refused("models", models.status, models.request_id, models.body) }
+    let model = first_listed(std.json.Value.parse(models.body)?)
+    std.sys.Stdio.eprintln("model: $model")
+
+    let body = "{\"model\":${std.json.encode(model)},\"input\":[{\"role\":\"user\",\"content\":\"Say exactly: Hello from Bluds\"}],\"store\":false,\"stream\":true}"
+    let stream = harness.curl.open(harness.curl.Request {
+        url: "$API/responses", bearer: token, content_type: "application/json", body, max_seconds: 120,
+    })?
+    if stream.status != 200 {
+        let status = stream.status
+        let request_id = stream.request_id.clone()
+        return refused("responses", status, request_id, harness.curl.read_rest(move stream)?)
+    }
+    defer harness.curl.close(move stream)
+    let pieces: u64 = 0
+    while harness.curl.next_event(mut stream)? is .Some(data) {
+        let event = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
+        let kind = if event.get_view("type") is .Some(t) { t.as_str() ?? "" } else { "" }
+        if kind == "response.output_text.delta" {
+            pieces += 1
+            if event.get_view("delta") is .Some(d) { std.sys.Stdio.write_out(d.as_str() ?? "")? }
+        }
+        if kind == "response.completed" {
+            std.sys.Stdio.write_out("\n")?
+            std.sys.Stdio.eprintln("completed in $pieces pieces, request ${stream.request_id}")
+            return 0
+        }
+        if kind == "response.failed" || kind == "response.incomplete" || kind == "error" {
+            std.sys.Stdio.eprintln("$kind: $data")
+            return 1
+        }
+    }
+    std.sys.Stdio.eprintln("the stream ended early")
+    1
+}
+
+priv fn refused(what: str, status: u64, request_id: str, body: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$what: status $status, request $request_id\n$body")
+    1
+}
+
+priv fn first_listed(root: std.json.Value) -> str {
+    if root.get_view("models") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(model) = list.at_view(i) else { continue }
+            let visible = if model.get_view("visibility") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if visible == "list" { if model.get_view("slug") is .Some(slug) { return slug.as_str() ?? "" } }
+        }
+    }
+    ""
+}

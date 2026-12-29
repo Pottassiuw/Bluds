@@ -1,0 +1,50 @@
+namespace harness.curl
+
+priv fn bytes(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b
+}
+
+test "a body cannot break out of its quotes" {
+    let text = config(Request { url: "https://x.test/", bearer: "tok", body: "{\"a\":\"\\n\"}\nurl = \"evil\"" })
+    assert text == "url = \"https://x.test/\"\nheader = \"Authorization: Bearer tok\"\ndata-raw = \"{\\\"a\\\":\\\"\\\\n\\\"}\\nurl = \\\"evil\\\"\"\n"
+}
+
+test "headers are taken once complete, after any 100 Continue" {
+    let unread = bytes("HTTP/1.1 100 Continue\r\n\r\nHTTP/2 429 \r\nX-Request-Id: req_1\r\n")
+    assert take_head(mut unread).is_none()
+    unread.push_str("\r\nbody")
+    let .Some(head) = take_head(mut unread) else { assert false; return }
+    assert head.status == 429
+    assert head.request_id == "req_1"
+    assert unread.to_str()? == "body"
+}
+
+test "events survive any split point" {
+    let text = ": ping\n\nevent: a\ndata: {\"n\":1}\n\ndata: olá\r\n\r\n"
+    let all = bytes(text)
+    for cut in 0..=all.len() {
+        let unread = std.bytes.Bytes.new()
+        let seen: Vec<str> = []
+        for part in [(0u64, cut), (cut, all.len())] {
+            unread.push_bytes(all.view_of()[part.0..part.1])
+            while take_event(mut unread) is .Some(data) { seen.push(data) }
+        }
+        assert seen == ["{\"n\":1}", "olá"]
+    }
+}
+
+test "a refused connection is reported, not hidden" {
+    provide { std.sys.Host } {
+        let failed = try { send(Request { url: "https://127.0.0.1:1/" })?; "" } catch { Unreachable { message } => message }
+        assert failed.contains("curl: (7)")
+    }
+}
+
+test "plain http is refused" {
+    provide { std.sys.Host } {
+        let failed = try { send(Request { url: "http://127.0.0.1:1/" })?; "" } catch { Unreachable { message } => message }
+        assert failed.contains("curl: (1)")
+    }
+}

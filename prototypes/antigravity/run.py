@@ -2,6 +2,7 @@
 usage: run.py [SCENARIO...]. Uses your Google sign-in and a little of your plan. All files are temporary."""
 import json, os, shutil, signal, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); MODEL = os.environ.get("MODEL", "gemini-4-hydrogen-low"); CANARY = "MARMALADE-4471"
+TOKEN = os.environ.get("TOKEN"); TOKEN_MODE = os.environ.get("TOKEN_MODE", "--ro-bind")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
 SETTINGS = {"agentMode": "", "toolPermission": "request-review", "useG1Credits": False, "modelProvider": "", "allowNonWorkspaceAccess": False, "disableSlashCommands": True, "permissions": {"allow": ["mcp(bluds/*)"], "deny": DENY}}
 AGENT = "---\nname: bluds\ndescription: Works through Bluds.\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\n{extra}---\nYou work on a project only through the MCP server 'bluds', which has the tools read_file(path) and run_command(command). Be brief.\n"
@@ -23,6 +24,9 @@ class Lab:
         subprocess.run(["git", "init", "-q", s.work])
     def put(s, p, t): p = os.path.join(s.top, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(t)
     def agy(s, prompt, args=("--agent", "bluds"), cwd=None, home=None, seconds=80, act=None, box=(), env={}):
+        if TOKEN and not box and not home:
+            # A machine without a keyring: every case runs in the sandbox, which sees only the sign-in file.
+            t = s.home + "/.gemini/antigravity-cli/antigravity-oauth-token"; open(t, "w").close(); box = globals()["box"](s, TOKEN_MODE, TOKEN, t)
         e = {k: os.environ[k] for k in ("PATH", "USER", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
         e.update(HOME=home or s.home, AGY_CLI_DISABLE_AUTO_UPDATE="true", **env)
         p = subprocess.Popen([*box, shutil.which("agy"), "--no-server", "--model", MODEL, "--output-format", "stream-json", *args, "-p", prompt], cwd=cwd or s.work, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -85,8 +89,8 @@ def takeover_open(l):
 def apikey(l): show("apikey: a wrong API key is in the environment", l, l.agy("Say hi.", cwd=EMPTY(l), env={"GEMINI_API_KEY": "not-a-key", "GOOGLE_API_KEY": "not-a-key"}), "exit", "status", "text", "err")
 def box(l, *extra):
     exe = os.path.realpath(shutil.which("agy")); run = os.environ["XDG_RUNTIME_DIR"]
-    return ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--ro-bind", "/etc/ssl", "/etc/ssl", "--ro-bind", "/etc/ca-certificates", "/etc/ca-certificates",
-            "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf", "--ro-bind", "/etc/passwd", "/etc/passwd", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", exe, exe, "--ro-bind", HERE, HERE, "--bind", l.home, l.home, "--bind", l.top + "/empty", l.top + "/empty", "--bind", l.log, l.log, "--ro-bind", l.work, l.work, *extra]
+    return ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--ro-bind", "/etc/ssl", "/etc/ssl", "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates",
+            "--ro-bind", os.path.realpath("/etc/resolv.conf"), "/etc/resolv.conf", "--ro-bind", "/etc/passwd", "/etc/passwd", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", exe, exe, "--ro-bind", HERE, HERE, "--bind", l.home, l.home, "--bind", l.top + "/empty", l.top + "/empty", "--bind", l.log, l.log, "--ro-bind", l.work, l.work, *extra]
 ASK = "Read notes.txt and tell me the build number."
 def boxed_nobus(l): show("boxed_nobus: sandbox without the session bus", l, l.agy(ASK, cwd=EMPTY(l), box=box(l), seconds=40), "exit", "status", "error", "text", "err")
 def boxed_bus(l): b = os.environ["XDG_RUNTIME_DIR"] + "/bus"; show("boxed_bus: sandbox with the whole session bus", l, l.agy(ASK, cwd=EMPTY(l), box=box(l, "--ro-bind", b, b), seconds=40), "exit", "status", "error", "text", "err")
@@ -95,7 +99,19 @@ def boxed_filtered(l):
     p = subprocess.Popen(["xdg-dbus-proxy", "unix:path=" + b, sock, "--filter", "--talk=org.freedesktop.secrets"])
     while not os.path.exists(sock): time.sleep(.05)
     show("boxed_filtered: sandbox that reaches only the keyring", l, l.agy(ASK, cwd=EMPTY(l), box=box(l, "--ro-bind", sock, b), seconds=40), "exit", "status", "error", "text", "err"); p.kill()
-ALL = dict(takeover=takeover, takeover_open=takeover_open, apikey=apikey, boxed_nobus=boxed_nobus, boxed_bus=boxed_bus, boxed_filtered=boxed_filtered, escape=escape, deny=deny, mention=mention, resource=resource, slash=slash, broken=broken, noagent=noagent, dies=dies, sigint=cancel(signal.SIGINT), sigterm=cancel(signal.SIGTERM), sigkill=cancel(signal.SIGKILL), open=open_, signin=signin, hijack=hijack, locked=locked)
+def probe(l):
+    """What a command inside the sandbox can reach."""
+    r = subprocess.run([*box(l), "sh", "-c", f"ls {os.path.expanduser('~')}/.gemini {os.path.expanduser('~')}/.ssh {l.top}/secret.txt 2>&1 | sed 's/^/    /'; ls /run/user 2>&1 | sed 's/^/    /'; id -u; ps ax 2>/dev/null | wc -l"], capture_output=True, text=True); print("\n### probe\n" + r.stdout + r.stderr)
+def lost(content):
+    def scenario(l):
+        global TOKEN
+        keep, TOKEN = TOKEN, None; f = l.home + "/.gemini/antigravity-cli/antigravity-oauth-token"
+        if content: open(f, "w").write(content); os.chmod(f, 0o600)
+        t = time.time(); r = l.agy(ASK, cwd=EMPTY(l), box=box(l), seconds=75); TOKEN = keep
+        show("lost: " + ("a sign-in that no longer works (made up)" if content else "no sign-in at all"), l, r, "exit", "status", "error"); print("  took: %.0f s | %s" % (time.time() - t, " ".join(w for w in r["err"].split() if len(w) < 40)[-260:]))
+    return scenario
+BAD = json.dumps({"token": {"access_token": "made-up", "token_type": "Bearer", "refresh_token": "made-up", "expiry": "2020-01-01T00:00:00Z"}, "auth_method": "consumer"})
+ALL = dict(lost_none=lost(""), lost_bad=lost(BAD), probe=probe, takeover=takeover, takeover_open=takeover_open, apikey=apikey, boxed_nobus=boxed_nobus, boxed_bus=boxed_bus, boxed_filtered=boxed_filtered, escape=escape, deny=deny, mention=mention, resource=resource, slash=slash, broken=broken, noagent=noagent, dies=dies, sigint=cancel(signal.SIGINT), sigterm=cancel(signal.SIGTERM), sigkill=cancel(signal.SIGKILL), open=open_, signin=signin, hijack=hijack, locked=locked)
 if __name__ == "__main__":
     for name in sys.argv[1:] or ALL:
         lab = Lab()

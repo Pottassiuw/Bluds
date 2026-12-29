@@ -2,7 +2,7 @@
 
 An owner may use a PC, a VPS and a Raspberry Pi together. One daemon at a time is the center: the other machines join it as runners, and the CLI connects to it from anywhere. Any of the owner's machines can run the daemon, and another one must be able to take over when the server fails. The daemon holds the owner's identity, so phases 2 and 3 need no Bluds account and no server run by us.
 
-To add a machine, the daemon issues a single-use code that expires after 10 minutes. The machine exchanges the code for its own key, which the owner can revoke from the CLI. Revoking a key closes the connection and pauses that machine's Runs until the owner decides what to do with them.
+To add a machine, the daemon issues a single-use code that expires after 10 minutes. The machine exchanges the code for its own key, which the owner can revoke from the CLI. Revoking a key closes the connection at once and pauses that machine's Runs until the owner decides what to do with them. It also holds after a takeover once it is [confirmed](0008-another-machine-can-take-over.md).
 
 ## Considered options
 

@@ -1,0 +1,64 @@
+/// Runs a shell command and brings back what it printed.
+namespace harness.shell
+
+pub struct Finished {
+    /// `.None` when the command ran out of time.
+    pub code: Option<u8>
+    pub output: str
+}
+
+pub fn Finished.passed(f: Finished) -> bool { f.code is .Some(0) }
+
+/// While the command runs, output beyond this many bytes loses its middle.
+const KEPT_BYTES: u64 = 1_048_576
+
+/// Runs `script` in `dir`. When it ends or runs out of time, everything still in its process group is killed.
+pub fn run(dir: str, script: str, seconds: u64) -> Finished needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let command = std.sys.command("sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, script)
+    std.sys.in_dir(mut command, dir)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
+    let output = std.bytes.Bytes.new()
+    let code: Option<u8> = .None
+    let open = true
+    while std.sys.Clock.now() < deadline {
+        // A background process can keep the output open after the command itself has ended.
+        let ended = child.try_wait() ?? .None
+        let wait: u64 = if ended.is_some() { 0 } else { 50_000_000 }
+        let n: u64 = 0
+        if open {
+            n = child.read_stdout_within(mut output, wait) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => 0,
+                std.sys.IoError { .. } => { open = false; 0 },
+            }
+        } else if ended.is_none() { std.sys.Clock.sleep(std.time.millis(10)) }
+        if output.len() > KEPT_BYTES * 2 { output = drop_middle(output, KEPT_BYTES) }
+        if n == 0 && ended is .Some(exit) {
+            // A command killed by a signal gets the code a shell would report.
+            code = .Some(match exit { .Code(c) => c, .Signal(s) => 128 + s, .Unknown => 255 })
+            break
+        }
+    }
+    child.abort()
+    Finished { code, output: std.text.from_utf8_lossy(output.view_of()) }
+}
+
+priv fn drop_middle(bytes: std.bytes.Bytes, keep: u64) -> std.bytes.Bytes {
+    let short = std.bytes.Bytes.new()
+    short.push_bytes(bytes.view_of()[0..keep / 4])
+    short.push_str("\n[...]\n")
+    short.push_bytes(bytes.view_of()[bytes.len() - keep / 4 * 3..bytes.len()])
+    short
+}
+
+/// At most about `max` bytes of `text`. The end matters most in test output, so it keeps more of it.
+pub fn clip(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let head = text.floor_char_boundary(max / 4)
+    let tail = text.floor_char_boundary(text.len() - max / 4 * 3)
+    "${text[0..head]}\n[${tail - head} bytes cut]\n${text[tail..text.len()]}"
+}

@@ -1,0 +1,92 @@
+/// The run's own copy of the project: a Git worktree on a new branch.
+namespace harness.worktree
+
+@derive(Show)
+pub struct Error { pub message: str }
+
+pub struct Worktree {
+    /// The top of the worktree.
+    pub top: str
+    /// The project inside it. The user may have named a folder below the top of the repository.
+    pub project: str
+    pub branch: str
+    /// The commit the run started from.
+    pub start: str
+    priv repository: str
+    /// A private index, so nothing the run does to the real one can hide a change.
+    priv index: str
+}
+
+/// Creates a worktree for `project` under `state_dir`. The repository must have no uncommitted changes.
+pub fn create(project: str, state_dir: str, run_id: str) -> Worktree needs { std.sys.Process, std.sys.Fs } fails { Error } {
+    let repository = std.sys.Fs.resolve(project) catch { std.sys.IoError { .. } => fail Error { message: "$project does not exist" } }
+    let prefix = git(repository, "", ["rev-parse", "--show-prefix"]) catch { Error { .. } => fail Error { message: "$project is not in a Git repository" } }
+    let start = git(repository, "", ["rev-parse", "--verify", "HEAD"]) catch { Error { .. } => fail Error { message: "the repository has no commits" } }
+    if !git(repository, "", ["status", "--porcelain"])?.is_empty() {
+        fail Error { message: "the repository has uncommitted changes. Commit or stash them first" }
+    }
+    let branch = "bluds/$run_id"
+    let parent = std.path.join(state_dir, "worktrees")
+    std.sys.Fs.make_dir_all(parent) catch { e => fail Error { message: "could not create $parent: $e" } }
+    let top = std.path.join(std.sys.Fs.resolve(parent) catch { e => fail Error { message: "could not open $parent: $e" } }, run_id)
+    let _ = git(repository, "", ["worktree", "add", "--quiet", "-b", branch.clone(), top.clone(), start.trim()])?
+    Worktree {
+        project: std.path.normalize(std.path.join(top, prefix.trim())), index: "$top.index",
+        top, branch, start: start.trim(), repository,
+    }
+}
+
+/// Files under `paths` that differ from the starting commit, including new ones.
+// shortcut: new files that .gitignore hides are not reported, because test runs leave caches there.
+// Upgrade to running the final test in a fresh checkout before bots work without supervision.
+pub fn Worktree.changed(w: Worktree, paths: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { Error } {
+    if paths.is_empty() { return [] }
+    let _ = git(w.project, w.index, ["read-tree", w.start.clone()])?
+    let edited: Vec<str> = ["diff-files", "--name-only", "--relative", "--"]
+    let added: Vec<str> = ["ls-files", "--others", "--exclude-per-directory=.gitignore", "--"]
+    for path in paths {
+        edited.push(path.clone())
+        added.push(path.clone())
+    }
+    let _ = git(w.project, w.index, ["update-index", "-q", "--really-refresh"]) catch { Error { .. } => "" }
+    let names: Vec<str> = []
+    for line in "${git(w.project, w.index, edited)?}\n${git(w.project, w.index, added)?}".lines() {
+        if !line.is_empty() { names.push(line.clone()) }
+    }
+    names
+}
+
+/// Everything the run changed, as a patch against the starting commit.
+pub fn Worktree.diff(w: Worktree) -> str needs { std.sys.Process } fails { Error } {
+    let _ = git(w.top, w.index, ["read-tree", w.start.clone()])?
+    let _ = git(w.top, w.index, ["add", "--all"])?
+    git(w.top, w.index, ["diff", "--cached", "--no-ext-diff", "--no-textconv", w.start.clone()])?
+}
+
+/// Forgets the private index. The worktree stays for the user to look at.
+pub fn Worktree.finish(w: Worktree) needs { std.sys.Fs } {
+    std.sys.Fs.remove(w.index) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Removes a worktree that the run did not need, with its branch.
+pub fn Worktree.discard(w: Worktree) needs { std.sys.Process, std.sys.Fs } fails { Error } {
+    w.finish()
+    let _ = git(w.repository, "", ["worktree", "remove", "--force", w.top.clone()])?
+    let _ = git(w.repository, "", ["branch", "--quiet", "-D", w.branch.clone()])?
+}
+
+/// Runs git without the settings that would start other programs.
+priv fn git(dir: str, index: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let command = std.sys.command("env")
+    if !index.is_empty() { std.sys.arg(mut command, "GIT_INDEX_FILE=$index") }
+    for fixed in ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"] {
+        std.sys.arg(mut command, fixed)
+    }
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, dir)
+    let output = std.sys.Process.run(command) catch {
+        std.sys.Nonzero { output } => fail Error { message: "git ${args[0]} failed: ${output.stderr.trim()}" },
+        std.sys.IoError { path, kind } => fail Error { message: "could not run git: ${std.sys.IoError { path, kind }}" },
+    }
+    output.stdout
+}

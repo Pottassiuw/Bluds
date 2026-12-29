@@ -1,0 +1,55 @@
+namespace harness.model_tests
+
+pub service Tries { fn log() -> str; }
+
+priv struct Plan { steps: Vec<str>, log: str = "" }
+
+priv fn step(mut plan: Plan) -> Result<harness.model.Turn, harness.model.Error> {
+    let now = plan.steps.get(0) ?? "ok"
+    let _ = plan.steps.remove(0) ?? ""
+    plan.log.push("$now ")
+    match now {
+        "expired" => .Err(.SignedOut),
+        "limit" => .Err(.LimitReached),
+        "down" => .Err(.Unavailable { message: "503" }),
+        "bad" => .Err(.Refused { message: "400" }),
+        _ => .Ok(harness.model.Turn { text: "hi" }),
+    }
+}
+
+priv fn new_plan(steps: Vec<str>) -> Shared<Mutex<Plan>> { Shared.new_mutex<Plan>(Plan { steps: steps.clone() }) }
+
+pub layer Planned(move steps: Vec<str>): harness.model.Attempt, Tries {
+    let plan: Shared<Mutex<Plan>> = new_plan(steps)
+    fn once(request: harness.model.Request) -> harness.model.Turn fails { harness.model.Error } {
+        plan.with_mutex { mut p => step(mut p) }?
+    }
+    fn renew() fails { harness.model.Error } { plan.with_mutex { mut p => p.log.push("renew ") } }
+    fn log() -> str { plan.with_mutex { mut p => p.log.trim() } }
+}
+
+/// What was tried, how it ended and how long it took.
+priv fn story(seconds: u64) -> str needs { harness.model.Model, Tries, std.sys.Clock } {
+    let end = try { harness.model.Model.respond(harness.model.Request { model: "m", instructions: "", input: [], tools: "[]", max_seconds: seconds })?.text } catch { e => e.text() }
+    "${Tries.log()} > $end after ${std.sys.Clock.now() / 1_000_000_000}s"
+}
+
+priv struct Case { steps: Vec<str>, seconds: u64 = 900, story: str }
+
+test "retries only what can get better" {
+    let cases = [
+        Case { steps: ["expired", "ok"], story: "expired renew ok > hi after 0s" },
+        Case { steps: ["expired", "expired"], story: "expired renew expired > the sign-in expired" },
+        Case { steps: ["down", "down", "down", "ok"], story: "down down down ok > hi after 14s" },
+        Case { steps: ["down", "down", "down", "down", "ok"], story: "down down down down > OpenAI is not available" },
+        Case { steps: ["down", "down", "ok"], seconds: 5, story: "down down > OpenAI is not available" },
+        Case { steps: ["limit", "ok"], story: "limit > your ChatGPT plan reached its usage limit" },
+        Case { steps: ["bad", "ok"], story: "bad > OpenAI refused the request: 400" },
+    ]
+    for case in cases {
+        provide { std.sys.Clock.Test, Planned(case.steps.clone()), harness.model.Model.Patient } {
+            let got = story(case.seconds)
+            assert got.starts_with(case.story)
+        }
+    }
+}

@@ -1,24 +1,86 @@
 /// The `bluds` command.
 namespace bluds
 
-const USAGE: str = "usage: bluds login"
 const SIGN_IN_SECONDS: u64 = 600
 
-/// Exits with 0 on success and 2 for a usage or setup error.
+/// Bots that work on your code, under rules you control.
+@derive(cli.Command)
+@cli.Command(name: "bluds")
+pub enum Command {
+    /// Connect a ChatGPT plan
+    Login
+    /// Fix a failing test in a copy of the project
+    Fix(Fix)
+}
+
+@derive(cli.Command)
+pub struct Fix {
+    @cli.Command(positional: true, help: "The project folder, inside a Git repository")
+    pub project: str
+    @cli.Command(help: "The command that decides success")
+    pub r#test: str
+    @cli.Command(help: "A path the run must not change. Can be repeated")
+    pub protect: Vec<str>
+    @cli.Command(help: "The model to use instead of the account's first one", default: "")
+    pub model: str
+}
+
+/// Exits with 0 on success, 1 when a run stops without a fix, and 2 for a usage or setup error.
 pub fn main() -> u8
     needs {
         std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
         std.sys.Process, std.sys.Clock, std.sys.Random
     }
 {
-    let args = std.os.args()
-    if args.len() != 1 || args[0] != "login" {
-        std.sys.Stdio.eprintln(USAGE)
-        return 2
+    try {
+        match cli.parse<Command>(std.os.args())? {
+            .Login => login()?,
+            .Fix(options) => fix(options)?,
+        }
+    } catch {
+        harness.openai.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
+        harness.fix.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
+        usage => cli.report(usage),
     }
-    try { login()? } catch {
-        harness.openai.Error { message } => { std.sys.Stdio.eprintln("bluds: $message"); 2 }
+}
+
+priv fn fix(options: Fix) -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random }
+    fails { harness.openai.Error, harness.fix.Error }
+{
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail harness.fix.Error { message: "HOME is not set" } }
+    let model = options.model.clone()
+    if model.is_empty() {
+        let available = harness.openai.models()?
+        if available.is_empty() { fail harness.fix.Error { message: "this account has no models to use" } }
+        model = available[0].clone()
     }
+    let secrets: Vec<str> = []
+    if harness.openai.load()? is .Some(c) { secrets = [c.access_token.clone(), c.refresh_token.clone(), c.id_token.clone()] }
+    std.sys.Stdio.eprintln("Using your ChatGPT plan with $model. Manage usage: https://chatgpt.com/settings/usage")
+    provide { harness.openai.Responses, harness.model.Model.Patient } {
+        let report = harness.fix.run(harness.fix.Options {
+            project: options.project.clone(), check: options.r#test.clone(), protect: options.protect.clone(),
+            model, secrets, state_dir: std.path.join(home, ".local/state/bluds"),
+        })?
+        show(report)
+    }
+}
+
+/// Prints the patch to standard output and everything else to standard error.
+priv fn show(report: harness.fix.Report) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(report.diff) catch { std.sys.IoError { .. } => {} }
+    let (headline, code) = match report.outcome {
+        .Fixed => ("Fixed: the test passes and no protected file changed.", 0u8),
+        .NothingToFix => ("Nothing to fix: the test already passes.", 0u8),
+        .Stopped { reason } => ("Not fixed: $reason.", 1u8),
+    }
+    std.sys.Stdio.eprintln("\n$headline")
+    if !report.worktree.is_empty() {
+        std.sys.Stdio.eprintln("Worktree: ${report.worktree}\nBranch: ${report.branch}\nTokens: ${report.tokens}")
+    }
+    std.sys.Stdio.eprintln("Log: ${report.log}")
+    code
 }
 
 /// Connects a ChatGPT plan.

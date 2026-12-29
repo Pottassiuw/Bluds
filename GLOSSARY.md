@@ -12,6 +12,10 @@ _Avoid_: Agent, assistant, subagent
 A temporary helper that a **Bot** starts inside a single **Run**. It has no identity of its own and ends with that **Run**.
 _Avoid_: Bot, child bot
 
+**Task**:
+A goal from an issue or chat, pursued through one or more **Runs**. Each **Task** has one worktree, one branch and at most one pull request.
+_Avoid_: Work item
+
 **Run**:
 One piece of work done by one **Bot**, from start to result.
 _Avoid_: Session, job, execution
@@ -21,7 +25,7 @@ A machine that does the hands-on work of a **Run**: files, commands and tests.
 _Avoid_: Worker, node, host
 
 **Factory**:
-A versioned package of policy, **Roles**, work item templates, checks and workflows that a project adopts.
+A versioned package of policy, **Roles**, **Task** templates, checks and workflows that a project adopts.
 _Avoid_: Template, preset, pipeline
 
 **Role**:
@@ -29,5 +33,5 @@ What a **Bot** is responsible for, and what it may and may not do, as defined by
 _Avoid_: Persona, profile
 
 **Orchestrator**:
-A **Bot** whose work is to split a task, delegate it to other **Bots** and create new ones when needed.
+A **Bot** whose work is to split a **Task**, delegate it to other **Bots** and create new ones when needed.
 _Avoid_: Manager, master

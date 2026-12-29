@@ -1,6 +1,6 @@
 # Phase 1: harness pilot and Blood on the Pi 4
 
-Status: draft, waiting for approval. Terms are defined in the [glossary](../GLOSSARY.md).
+Status: approved. Terms are defined in the [glossary](../GLOSSARY.md).
 
 Phase 1 answers two questions before we build the daemon:
 

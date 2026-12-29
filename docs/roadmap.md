@@ -68,7 +68,7 @@ These are targets to test, not measured results:
 - The default mode asks before creating a bot, adding a dependency, reaching a site that is not on the allowed list, changing CI or rule files, going over budget, or deploying. Editing, testing, pushing to the bot's own branch and opening a pull request do not ask.
 - An approval covers one exact operation, once. The owner can extend it to the task. A permanent permission needs a rule change.
 - An unanswered request expires after 24 hours and counts as denied. The task pauses without losing work, and the bot can move to another one.
-- A rule change or revocation applies from the next operation, and stops a running command that it forbids.
+- A rule change or revocation takes effect at once. New operations are checked against it, and a running command that it now forbids is interrupted. Other running commands continue.
 - A runner only executes what the daemon authorized, inside the worktree, with limits on network, time, CPU and memory. If it loses the connection, it starts nothing new.
 
 ### Work

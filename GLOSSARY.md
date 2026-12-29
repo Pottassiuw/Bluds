@@ -24,6 +24,18 @@ _Avoid_: Session, job, execution
 A machine that does the hands-on work of a **Run**: files, commands and tests.
 _Avoid_: Worker, node, host
 
+**Check**:
+A command a project requires to pass before a **Task**'s commit leaves its **Runner**.
+_Avoid_: Test, gate, GitHub Actions result
+
+**Finding**:
+A problem that a reviewer **Bot** reports about one exact commit. It stays open until the reviewer or the owner closes it.
+_Avoid_: Comment, issue
+
+**Fix Round**:
+One pass over a **Task**'s open pull request that answers failures, **Findings** or the owner's feedback with a new commit.
+_Avoid_: Retry, attempt, iteration
+
 **Factory**:
 A versioned package of policy, **Roles**, **Task** templates, checks and workflows that a project adopts.
 _Avoid_: Template, preset, pipeline

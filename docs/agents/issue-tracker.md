@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+Track development work and ticket acceptance criteria as GitHub Issues. The [documentation index](../README.md) links to product specifications and architecture decisions. Use the `gh` CLI for issue operations.
 
 ## Conventions
 

@@ -1,6 +1,6 @@
 # Phase 1: harness pilot and Blood on the Pi 4
 
-Status: approved. Terms are defined in the [glossary](../GLOSSARY.md).
+Status: approved pilot. Both tracks have recorded passing evidence. The pilot remains a standalone CLI. See the [roadmap](roadmap.md) for later phases and the [glossary](../GLOSSARY.md) for terms.
 
 Phase 1 answers two questions before we build the daemon:
 
@@ -153,7 +153,11 @@ The 3 real runs in "Done when" use a real account and are started by hand.
 
 Track B can start after step 1.
 
+## Recorded evidence
+
+- Track A completed three of three live repairs without changing tests. The impossible-test case stopped after three attempts and exited with code 1. [Pilot results](https://github.com/Pottassiuw/Bluds/issues/4#issuecomment-8204167299)
+- Track B passed on a Raspberry Pi 4 (8 GB, Debian 13) with a generic CPU build. The single-client HTTP/SQLite program handled 1,000 requests and preserved the count across restarts. Its reported peak memory was 6.5 MB and binary size 5.1 MB. A restart delay of at least 100 ms avoided the port reuse failures observed in this test. [Pi 4 pilot](https://github.com/Pottassiuw/Bluds/issues/4#issuecomment-8199585572)
+
 ## Still unverified
 
-- Blood's SQLite and HTTP packages on ARM without the default CPU instructions.
-- The OpenAI flow is a preview, and its rules can change.
+The Pi test covers one table and one client. Daemon capacity, durable operation recovery across power loss and Runner isolation have separate gates. The OpenAI sign-in flow remains subject to provider changes.

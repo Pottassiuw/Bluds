@@ -1,0 +1,76 @@
+/// The initial Bot, its Conversation and the owner turns.
+namespace daemon.bots
+
+pub const SCHEMA: str = """
+    CREATE TABLE IF NOT EXISTS bots (
+        role TEXT PRIMARY KEY,
+        bot_id TEXT UNIQUE NOT NULL,
+        conversation_id TEXT UNIQUE NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS turns (
+        turn_id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES bots(conversation_id),
+        question TEXT NOT NULL,
+        reply TEXT NOT NULL DEFAULT ''
+    );
+"""
+
+@derive(sql.Row)
+pub struct Bot {
+    pub bot_id: str
+    pub conversation_id: str
+}
+
+@derive(sql.Row)
+pub struct Message {
+    pub turn_id: str
+    pub question: str
+    pub reply: str
+}
+
+@derive(std.Json)
+pub struct Turn {
+    pub turn_id: str
+    pub question: str
+    pub reply: str
+    pub run_id: str
+    pub state: str
+}
+
+@derive(std.Json)
+pub struct Conversation {
+    pub bot_id: str
+    pub bot_name: str
+    pub conversation_id: str
+    pub turns: Vec<Turn>
+}
+
+pub fn create(tx: sql.Tx, bot_id: str, conversation_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"INSERT INTO bots VALUES ('orchestrator', ${bot_id}, ${conversation_id})")?
+}
+
+pub fn initial() -> Bot needs { sql.Db } fails { sql.Error } {
+    sql"SELECT bot_id, conversation_id FROM bots WHERE role = 'orchestrator'".query_one<Bot>()?
+}
+
+pub fn post(tx: sql.Tx, bot: Bot, turn_id: str, question: str) needs { sql.Db } fails { sql.Error } {
+    let conversation_id = bot.conversation_id
+    let _ = tx.exec(sql"INSERT INTO turns(turn_id, conversation_id, question) VALUES (${turn_id}, ${conversation_id}, ${question})")?
+}
+
+pub fn complete(tx: sql.Tx, turn_id: str, reply: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"UPDATE turns SET reply = ${reply} WHERE turn_id = ${turn_id}")?
+}
+
+pub fn snapshot(bot: Bot, move turns: Vec<Turn>) -> Conversation {
+    Conversation { bot_id: bot.bot_id.clone(), bot_name: "Orchestrator", conversation_id: bot.conversation_id.clone(), turns: move turns }
+}
+
+pub fn recent(conversation_id: str) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT turn_id, question, reply FROM turns WHERE conversation_id = ${conversation_id}
+        ORDER BY rowid DESC LIMIT 20".query_as<Message>()?
+}
+
+pub fn question(turn_id: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT question FROM turns WHERE turn_id = ${turn_id}".scalar<str>()?
+}

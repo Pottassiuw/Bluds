@@ -1,0 +1,93 @@
+/// Local owner commands. The daemon supplies every displayed result.
+namespace bluds
+
+@derive(cli.Command)
+pub struct Daemon {
+    @cli.Command(help: "Private service state directory")
+    pub state_dir: str
+    @cli.Command(help: "Owner Unix socket in the service runtime directory")
+    pub socket: str
+    @cli.Command(help: "Linux UID authorized to act as owner")
+    pub owner_uid: u32
+    @cli.Command(help: "Enable the local scripted provider with this reply file", default: "")
+    pub test_reply_file: str
+}
+
+@derive(cli.Command)
+pub struct OwnerRead {
+    @cli.Command(help: "Owner Unix socket", default: "/run/bluds/owner.sock")
+    pub socket: str
+}
+
+priv fn daemon(options: Daemon) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.os.Libc }
+{
+    try {
+        daemon.local.run(options.state_dir, options.socket, options.owner_uid, options.test_reply_file)?
+        0
+    } catch {
+        daemon.local.StartupError { message } => { std.sys.Stdio.eprintln("bluds daemon: $message"); 1 },
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("bluds daemon: socket or state I/O failed (errno $code)"); 1 },
+        _ => { std.sys.Stdio.eprintln("bluds daemon: could not initialize durable state or the local socket"); 1 },
+    }
+}
+
+priv fn owner_request(socket: str, path: str, body: str) -> u8
+    needs { std.sys.Process, std.sys.Stdio }
+{
+    try {
+        let response = harness.curl.send_local(socket, path, body)?
+        if response.status >= 400 {
+            std.sys.Stdio.eprintln(response.body)
+            return 1
+        }
+        std.sys.Stdio.write_out("${response.body}\n") catch { _ => return 1 }
+        0
+    } catch {
+        harness.curl.Unreachable { message } => { std.sys.Stdio.eprintln("bluds: $message"); 1 },
+    }
+}
+
+@derive(cli.Command)
+pub struct TurnOptions {
+    @cli.Command(help: "Owner Unix socket", default: "/run/bluds/owner.sock")
+    pub socket: str
+    @cli.Command(help: "Installation ID shown by status")
+    pub installation_id: str
+    @cli.Command(help: "Epoch shown by status")
+    pub epoch: i64
+    @cli.Command(help: "Client-generated command ID. Reuse this value after a lost response")
+    pub request_id: str
+    @cli.Command(help: "Run ID being retried", default: "")
+    pub expected_run_id: str
+    @cli.Command(positional: true, help: "Question for ask, or turn ID for retry")
+    pub value: str
+}
+
+priv fn turn(options: TurnOptions, retry: bool) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let body = std.json.encode(daemon.api.TurnCommand {
+        protocol_major: 1, installation_id: options.installation_id.clone(),
+        epoch: options.epoch, request_id: options.request_id.clone(),
+        text: if retry { "" } else { options.value.clone() },
+        turn_id: if retry { options.value.clone() } else { "" },
+        expected_run_id: options.expected_run_id.clone(),
+    })
+    let endpoint = if retry { "/v1/owner/conversation/retries" } else { "/v1/owner/conversation/turns" }
+    owner_request(options.socket, endpoint, body)
+}
+
+@derive(cli.Command)
+pub struct ReceiptLookup {
+    @cli.Command(help: "Owner Unix socket", default: "/run/bluds/owner.sock")
+    pub socket: str
+    @cli.Command(positional: true, help: "Original request ID")
+    pub request_id: str
+}
+
+priv fn receipt(options: ReceiptLookup) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if !daemon.api.valid_request_id(options.request_id) {
+        std.sys.Stdio.eprintln("bluds: invalid request ID")
+        return 1
+    }
+    owner_request(options.socket, "/v1/owner/receipts/${options.request_id}", "")
+}

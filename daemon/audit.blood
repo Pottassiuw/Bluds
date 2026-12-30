@@ -1,0 +1,39 @@
+/// Append-only metadata. Prompts and provider responses belong to the Conversation.
+namespace daemon.audit
+
+pub const SCHEMA: str = """
+    CREATE TABLE IF NOT EXISTS audit_events (
+        change_seq INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        at_ns INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events
+    BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events
+    BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+"""
+
+@derive(sql.Row, std.Json)
+pub struct Event {
+    pub change_seq: i64
+    pub kind: str
+    pub actor: str
+    pub turn_id: str
+    pub run_id: str
+    pub at_ns: i64
+}
+
+pub fn record(tx: sql.Tx, kind: str, actor: str, turn_id: str, run_id: str, at: i64)
+    needs { sql.Db } fails { sql.Error }
+{
+    let _ = tx.exec(sql"INSERT INTO audit_events(kind, actor, turn_id, run_id, at_ns)
+        VALUES (${kind}, ${actor}, ${turn_id}, ${run_id}, ${at})")?
+}
+
+pub fn recent() -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT change_seq, kind, actor, turn_id, run_id, at_ns
+        FROM audit_events ORDER BY change_seq DESC LIMIT 32".query_as<Event>()?
+}

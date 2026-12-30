@@ -1,6 +1,6 @@
 # Phase 2 daemon specification
 
-Status: specified. The repository still contains the [Phase 1 pilot](phase-1.md). This is the implementation contract following [issue #30](https://github.com/Pottassiuw/Bluds/issues/30). The [architecture walkthrough](architecture.md) connects it to the Phase 3 Issue-to-PR path.
+Implementation has started with the [local Conversation](#verify-the-local-conversation). The [Phase 1 pilot](phase-1.md) remains available. This is the implementation contract following [issue #30](https://github.com/Pottassiuw/Bluds/issues/30). The [architecture walkthrough](architecture.md) connects it to the Phase 3 Issue-to-PR path.
 
 ## Done when
 
@@ -124,3 +124,48 @@ The Phase 2 Runner contract carries stable Repository, Task, Runner, operation a
 | Fault recovery | Forced exits before intent, after intent, after Runner acceptance and before daemon acknowledgement recover safely. A missing receipt leaves work paused. Verify Approval expiry and changed-policy cancellation with controlled clocks and scripted events |
 | Provider readiness | Replay quota, expired sign-in, disconnect and misconfigured tool controls. Other accounts continue. Validate supported same-provider account concurrency under [#31](https://github.com/Pottassiuw/Bluds/issues/31) before enabling it |
 | Platform and scale | Record measured startup, queue delay, recovery and RSS separately for Pi daemon, PC Runner and co-located tests. Use the [roadmap targets](roadmap.md#scale) and keep throughput results distinct from release guarantees |
+
+
+## Verify the local Conversation
+
+Build with Blood 0.0.26 from the checkout root. The CLI uses curl with Unix socket support. The integration test uses Python's standard library.
+
+```sh
+mkdir -p build
+(cd cli && blood build -o ../build/bluds)
+python3 tests/test_local_daemon.py -v
+blood test
+```
+
+For a headless service, run the binary as a dedicated Linux user. Give the service a private state directory with mode `0700` and a runtime directory with mode `0750` owned by the service user and a group that includes the owner. The socket is created with mode `0660` and inherits the service's group in a standard systemd layout. The daemon checks `--owner-uid` against the kernel peer UID on every connection.
+
+A systemd service can use the following settings with an existing `bluds` service user, an owner-access group, and the configured owner's numeric UID in place of `1000`. The executable path must point to the installed binary.
+
+```ini
+[Service]
+User=bluds
+Group=bluds-owner
+UMask=0077
+StateDirectory=bluds
+StateDirectoryMode=0700
+RuntimeDirectory=bluds
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/bluds daemon --state-dir /var/lib/bluds --socket /run/bluds/owner.sock --owner-uid 1000
+```
+
+For the scripted demonstration, add `--test-reply-file /var/lib/bluds/test-reply` to the daemon command. Start with that file absent. Use `bluds status` to read the installation ID and epoch, then post a turn.
+
+```sh
+bluds ask --installation-id INSTALLATION_ID --epoch 1 --request-id demo-1 "Is the daemon running?"
+bluds conversation
+bluds tasks
+```
+
+The `ask` command exits with the committed turn and Run IDs. Publish one UTF-8 reply of up to 4 KiB by renaming a file into the configured path inside the service's state directory. `bluds conversation` then shows the answer. Restart the daemon to read the same result and use `bluds receipt demo-1` to recover the original command receipt. If a restart interrupts a turn, publish a reply and explicitly retry against the last Run shown in the Conversation.
+
+```sh
+bluds retry --installation-id INSTALLATION_ID --epoch 1 --request-id demo-retry-1 --expected-run-id RUN_ID TURN_ID
+bluds audit
+```
+
+The local Conversation and audit views show recent entries. Scripted replies are opt-in. Live Provider Account onboarding and Task execution arrive in later slices.

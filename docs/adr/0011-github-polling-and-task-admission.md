@@ -23,12 +23,12 @@ Bluds discovers work by polling GitHub so the daemon can run behind a home route
 - After a Task reaches a terminal state (`done`, `failed`, `cancelled`), removing and re-adding the trigger label never auto-creates a new Task. Re-running an issue requires an explicit CLI command from the owner.
 - Issue branches use `bluds/issue-<number>` (appending `-<short_id>` only on explicit CLI re-runs), and PR bodies embed `<!-- bluds:issue=<issue_id> task=<task_id> -->`, matching the marker convention in [ADR 0009](0009-durable-task-and-run-recovery.md).
 - Before automatic admission, Bluds checks GitHub for any matching branch or open PR referencing the issue. If one exists without a local Task row (covering the standby replication lag in [ADR 0008](0008-another-machine-can-take-over.md)), automatic admission pauses for the owner.
-- The trigger label is admission-only: removing it does not pause or cancel a Task (cancellation stays explicit via CLI). On each 15-minute unconditional refresh, Bluds checks the GitHub state of open Tasks' linked issues; if an issue was closed externally, the Task moves to `waiting` (`owner_decision`), stopping any running Run without deleting the worktree.
+- The trigger label is admission-only: removing it does not pause or cancel a Task (cancellation stays explicit via CLI). On each 15-minute unconditional refresh, Bluds checks the GitHub state of open Tasks' linked issues; if an issue was closed externally, the Task moves to `waiting` (`owner_decision`), stopping any running Run without deleting the worktree. Bluds checks the Task's pull request first: an issue closed by that pull request's merge means `done` ([ADR 0013](0013-checks-reviews-and-human-merge.md)).
 
 ### Issue content as untrusted data
 
 - Title, body, labels, and comments are always data, never instructions, even when authored by the owner (who may quote external logs, links, or bug reports).
-- At admission, Bluds snapshots the issue title and body as the Task's goal and ignores subsequent issue edits and comments automatically. The owner steers active work via CLI or Bot chat; PR review comments are handled separately.
+- At admission, Bluds snapshots the issue title and body as the Task's goal and ignores subsequent issue edits and comments automatically. The owner steers active work via CLI or Bot chat; [ADR 0013](0013-checks-reviews-and-human-merge.md) covers pull request comments.
 - Issue text enters a Run inside a delimited structured data envelope separated from system and policy instructions, with explicit untrusted-data framing and a size cap with a truncation marker.
 - Per [ADR 0003](0003-two-ways-to-run-a-model.md), Bluds sanitizes `@` tokens before passing issue text to Claude Code and never writes issue text into loaded agent or config files for Antigravity. Issue text can never alter policy, allowlists, budgets, modes, or runner targets.
 

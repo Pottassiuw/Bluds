@@ -57,7 +57,7 @@ A Task ends in a pull request that the owner merges. Bots share the owner's GitH
 
 ### Handoff and merge
 
-- Task gains two `waiting` reasons beyond those in ADR 0009: `checks` while Actions run, and `owner_review` when it is the owner's turn. Neither holds a Bot's concurrency slot.
+- Two of the Task's `waiting` reasons (ADR 0009) belong to this stage: `checks` while Actions run, and `owner_review` when it is the owner's turn. Neither holds a Bot's concurrency slot.
 - A Task reaches `owner_review` only when, on the same commit, local Checks and Actions pass, the review has no open Finding, and there is no conflict. This wait never expires.
 - Bluds alerts the owner in the CLI and keeps one summary comment on the pull request, with the commit, the results and the rounds used.
 - Only the owner merges, on GitHub.
@@ -68,7 +68,7 @@ A Task ends in a pull request that the owner merges. Bots share the owner's GitH
 | Closed without merging | `cancelled` |
 | Reopened later | Nothing restarts by itself. The owner resumes it from the CLI |
 
-- An issue closed by its own pull request's merge counts as `done`, not as the external closure described in ADR 0011. Bluds checks the pull request before it reacts to a closed issue.
+- An issue closed by its own pull request's merge counts as `done`, not as an external closure (ADR 0011). Bluds checks the pull request before it reacts to a closed issue.
 - Bluds does not delete the remote branch.
 
 ## Considered Options

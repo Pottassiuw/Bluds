@@ -6,8 +6,8 @@ Bluds runs as a single Blood daemon backed by SQLite, with runners on separate m
 
 ### Three durable state machines
 
-- **Task** (owns one worktree, branch, and at most one pull request): `queued` -> `active` <-> `waiting` (`approval`, `quota`, `offline_runner`, `unknown_outcome`, `owner_decision`) -> `done` | `failed` | `cancelled`.
-- **Run** (one Bot attempt): `pending` -> `running` -> `cancelling` -> `succeeded` | `failed` | `interrupted` | `cancelled`. Waiting lives only on Task: every pause ends the current Run, and a fresh Run resumes when unblocked.
+- **Task** (owns one worktree, branch, and at most one pull request): `queued` -> `active` <-> `waiting` (`approval`, `quota`, `offline_runner`, `unknown_outcome`, `owner_decision`, `checks`, `owner_review`) -> `done` | `failed` | `cancelled`.
+- **Run** (one Bot attempt): `pending` -> `running` -> `cancelling` -> `succeeded` | `failed` | `interrupted` | `cancelled`. Waiting lives only on Task: every pause ends the current Run, and a fresh Run resumes when unblocked. [ADR 0013](0013-checks-reviews-and-human-merge.md) defines `checks` and `owner_review`.
 - **Operation** (every `run_command` and every mutating file, git, or GitHub call): `intended` (with approval marked used if required) -> `dispatched` -> `succeeded` | `failed` | `cancelled` | `unknown`. Pure read-only operations skip the journal.
 - **Subagents** share their parent Run's lifecycle and cancellation token and get no separate recovery state (only an optional `subagent_id` tag on operations for tracing).
 

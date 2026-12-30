@@ -7,7 +7,7 @@ Bluds enforces owner policy on the daemon and executes work across remote runner
 ### Storage split and standby copying
 
 - Compact audit records (operations, policy decisions, approvals, budget ledger entries, test/check verdicts, governance events, and short redacted summaries up to 4 KB) live in the daemon's SQLite database (`WAL` + `synchronous = FULL`, indexed by `change_seq`), so Phase 3 copies them encrypted to standbys under [ADR 0008](0008-another-machine-can-take-over.md).
-- Bulk payloads (redacted command and test stdout/stderr, diffs, and Run transcripts) live on the daemon's machine as immutable owner-only files (`0600`, directories `0700`), referenced from SQLite by path, SHA-256 hash, and byte size.
+- Bulk payloads (redacted command and test stdout/stderr, diffs, and Run transcripts) live on the daemon's machine as immutable owner-only files (`0600`, directories `0700`), referenced from SQLite by machine, SHA-256 hash, and byte size. The path stays in a database that is not copied ([ADR 0016](0016-daemon-modules-and-stored-data.md)).
 - Bulk payload files are not copied to standbys in Phase 3. After a takeover, references to blobs stored on the old server show `blob_unavailable (stored on <machine_id>)` with no automatic cross-machine fetch; short redacted summaries in SQLite keep the timeline legible.
 
 ### Tamper resistance and manual scrub

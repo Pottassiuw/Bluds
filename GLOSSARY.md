@@ -12,6 +12,10 @@ _Avoid_: Agent, assistant, subagent
 A temporary helper that a **Bot** starts inside a single **Run**. It has no identity of its own and ends with that **Run**.
 _Avoid_: Bot, child bot
 
+**Provider Account**:
+The owner's named sign-in to a model provider, assigned to one or more **Bots**.
+_Avoid_: Subscription, login, profile
+
 **Task**:
 A goal from an issue or chat, pursued through one or more **Runs**. Each **Task** has one worktree, one branch and at most one pull request.
 _Avoid_: Work item

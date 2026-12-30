@@ -1,92 +1,56 @@
 # Roadmap
 
-Bluds gives developers bots that work on code by themselves, under rules the developer controls. The first milestone is Bluds opening a correct pull request in its own repository.
-
-What sets it apart: from issue to tested pull request, with its own harness, rules the daemon enforces instead of only asking for, and an MIT license.
-
-This page records what is decided. Open questions live in GitHub Issues. Terms are defined in the [glossary](../GLOSSARY.md), and the reasons behind the hardest choices in the [ADRs](adr/).
+The first engineering milestone is Bluds opening a correct pull request in its own repository. The change must pass repository Checks on a clean copy of the exact commit, gather external evidence and independent review, and reach an owner-controlled merge handoff. Use the [architecture walkthrough](architecture.md) to stage this work.
 
 ## Phases
 
-1. **Pilot:** the harness in the terminal with OpenAI, and Blood running on a Raspberry Pi 4. See the [spec](phase-1.md).
-2. **Daemon:** permanent bots, governance, approvals in the CLI, and Claude.
-3. **Issue to pull request:** GitHub events, runners and checks.
-4. **Factory:** delegation by the orchestrator, workflows started by many kinds of events, rooms with several bots, and the remaining roles.
-5. **Desktop:** the app and the workflow canvas. A canvas prototype on Linux can start during phase 2.
-6. **Memory:** local, optional and replaceable, stored in SQLite with vectors, without MCP.
+| Phase | Delivery | Exit evidence |
+|---|---|---|
+| 1. Pilot | Blood and OpenAI in the terminal, plus a Pi 4 HTTP/SQLite pilot | Both [pilot tracks](phase-1.md) recorded as passing |
+| 2. Daemon | [Daemon specification](phase-2.md). One authoritative Blood daemon, durable state, persistent Bots, continuous chat, owner policy and CLI approvals. Prepare standby-compatible storage. Validate supported provider integrations | An owner can delegate and resume work through CLI, verify evidence, revoke permissions and close clients without stopping the daemon. Test account and recovery boundaries |
+| 3. Issue to pull request | Isolated distributed Runners, optional GitHub polling, exact-commit Checks and independent review. Add state copy and manual takeover. Automatic takeover follows under ADR 0008 | Bluds opens a correct PR in this repository. Replay and recovery cases produce a deduplicated Task, correct Fix Rounds and human merge |
+| 4. Factory | Versioned Factory packages, constrained Workflows, Orchestrator delegation under policy, multi-Bot Rooms and additional Roles | One repository adopts and upgrades a Factory, runs a versioned Workflow through CLI and survives restart with visible execution evidence |
+| 5. Desktop | Linux-first Home, Crew, Work, provider and governance surfaces and an infinite canvas for Edit and Observe | Shared daemon state and approvals, accessible Compact and canvas outline, graphics fallback and measured client budgets |
+| 6. Memory | Local, optional and replaceable memory. Existing direction uses SQLite with vectors and excludes MCP | Establish value and owner control of stored preferences/context before choosing more indexing or retrieval infrastructure |
+
+English first, then Portuguese. Keep the CLI usable for SSH and scripting throughout all phases. Phone approvals and external chat integrations follow the desktop. Shared company installations, multi-owner authorization and hosted SaaS are longer-term decisions.
+
+## Status and evidence
+
+| Status | What is known |
+|---|---|
+| Implemented in the repository | Blood workspace pinned to 0.0.26, CLI `login` and `fix`, OpenAI plan sign-in and streaming, local Git worktree loop, protected-path checks and local Run log under pilot constraints |
+| Recorded pilot results | Three of three live example repairs with tests intact and a bounded failure. Separate Pi 4 HTTP/SQLite test persisted state across restart. [Phase 1 evidence](phase-1.md#recorded-evidence) |
+| Prototype evidence | x86-64 Runner isolation and transport, x86-64 provider tool enforcement, and headless Antigravity sign-in on the Pi 4. The later Pi transport prototype exercised seven Runner connections. The same machine did not enforce the Runner memory cgroup limit and had no durable state test. [#7](https://github.com/Pottassiuw/Bluds/issues/7), [#8](https://github.com/Pottassiuw/Bluds/issues/8), [#9](https://github.com/Pottassiuw/Bluds/issues/9), [#16](https://github.com/Pottassiuw/Bluds/issues/16), [#24](https://github.com/Pottassiuw/Bluds/issues/24), [#28](https://github.com/Pottassiuw/Bluds/issues/28) |
+| Decided | [ADRs 0001–0018](adr/README.md) describe the intended runtime and client boundaries. Phase 3 uses plan accounts under ADR 0014 and owner-only merge under ADR 0013 |
+| Proposed | [Workflow and Factory models](automation.md), Rooms, desktop navigation, Gothic Engineering, client budgets and landing rendering feasibility |
+| Unverified | Production daemon and standby recovery, Pi Runner memory gate, provider account separation and concurrent renewal, clean-commit Git relay integration, desktop platform and accessibility |
+| Deferred | Metered API keys, first-party native Issue tracking and bidirectional sync, third-party issue admission, general-purpose automation, hosted infrastructure, skill installation pending governance and full Memory |
+
+The older roadmap floated automatic low-risk merge and different provider billing assumptions. Phase 3 is governed by ADRs [0013](adr/0013-checks-reviews-and-human-merge.md) and [0014](adr/0014-provider-interface-and-accounts.md). Runtime authorization and audit behavior are summarized in the [architecture](architecture.md#governance-and-evidence).
 
 ## Decided
 
-### Product
-
-- For developers. Open source, and anyone can contribute.
-- A daemon does the work and keeps running when the apps are closed. The CLI and the desktop app are its clients. A web client may come later.
-- Any provider. OpenAI comes first, then Claude.
-- English first, then Portuguese.
-- Dark theme in red and black, light theme in red and white.
-- Linux is a main platform for every client.
+| Area | Reference |
+|---|---|
+| <a id="product"></a>Product | [Vision and principles](product/vision.md) |
+| <a id="linked-machines"></a>Linked machines | [Deployment and takeover](architecture.md#deployment-boundary) |
+| <a id="bots"></a>Bots | [First launch and Bot identity](adr/0015-first-launch-and-bots.md) |
+| <a id="governance"></a>Governance | [Owner limits and approval handling](architecture.md#governance-and-evidence) |
+| <a id="work"></a>Work | [Request to merge](architecture.md#request-to-merge) |
+| <a id="configuration"></a>Configuration | [Daemon and repository TOML ownership](adr/0016-daemon-modules-and-stored-data.md#where-settings-live) |
+| <a id="cli"></a>CLI | [Future CLI and desktop handoff](design-brief.md#exploration-and-handoff) |
 
 ### Scale
 
-Phases 2 and 3 prioritize independent self-hosted installations and concurrent bots for one owner across many repositories and runners. Start with a [modular daemon and distributed runners](adr/0006-modular-daemon.md). Shared company installations and a hosted SaaS are longer-term goals.
+These are existing engineering targets to test against real projects, from [issue #3](https://github.com/Pottassiuw/Bluds/issues/3).
 
-These are targets to test, not measured results:
+- 5 to 7 concurrent Bots with a Raspberry Pi 4 daemon, and 100 on the owner's PC. No fixed repository or Runner limit is planned.
+- At least 95% of internal API operations in under 200 ms, excluding external calls. Work starts within 2 seconds when an eligible Runner has room.
+- The queue survives restart and uses priorities, fair sharing and concurrency limits. Restart recovery targets 30 seconds, with reconciliation before repeating operations. Unknown effects wait for the owner even when they exceed that target.
+- Benchmark latency, contention, queue delay and resource use before replacing SQLite or splitting a service. Keep one process and distributed Runners until optimization fails to meet a target. [ADR 0006](adr/0006-modular-daemon.md)
+- Keep authorization and data access inside their existing boundaries. Add organization isolation and multi-owner storage only with a separate decision.
 
-- **Concurrent bots:** 5 to 7 with the daemon on a Raspberry Pi 4, and 100 with the daemon on the owner's PC.
-- **Repositories and runners:** the pilot uses the owner's real projects and machines. The code sets no fixed limit on either.
-- **Speed:** 95% of internal API operations finish in under 200 ms, not counting external calls. Work starts within 2 seconds when a runner has room.
-- **Overload:** work waits in a queue that survives restarts, with priorities, fair sharing, and concurrency limits per bot and per repository.
-- **Recovery:** the daemon resumes work within 30 seconds of a restart, and checks what happened to interrupted operations before repeating any.
-- **Changing the design:** replace SQLite or split out a service only when a benchmark shows that it misses a target after optimization.
-- **Later multi-user use:** identity, authorization and data access go through their own interfaces from the start. Multiple users and isolation between organizations come later.
+## Parallel design exploration
 
-### Linked machines
-
-- One daemon links all of the owner's machines, with [no Bluds account](adr/0007-one-daemon-links-the-owners-machines.md) in phases 2 and 3. Other machines join as runners.
-- Any of the owner's machines can run the daemon. If the server fails, [another machine can take over](adr/0008-another-machine-can-take-over.md). Runners obey only one daemon at a time.
-- The takeover is automatic with three or more always-on machines. With fewer, the owner confirms it with one command. Copying and the manual takeover come in phase 3, and the automatic one right after.
-- A machine joins with a single-use code that expires after 10 minutes, then uses its own key. The owner can revoke that key from the CLI, which pauses the machine's runs.
-- One view shows machines, bots, tasks, queues, costs and approvals, and which machine each run is on.
-
-### Bots
-
-- The orchestrator exists from the first start. After a provider is connected, it interviews the user and proposes a team, which one approval creates. The interview can be skipped.
-- The first templates are orchestrator, implementer, reviewer and bug investigator.
-- Any bot can create bots. A new bot needs the user's approval by default, and never gets more permission than its creator [may grant](adr/0015-first-launch-and-bots.md).
-- Subagents need no approval. They share the budget of their run, and nesting has a depth limit.
-- Each bot has one continuous chat. Each run has its own log, opened from that chat.
-- Work starts from [chat first](adr/0015-first-launch-and-bots.md). A labelled GitHub issue is an optional trigger, off by default. The orchestrator plans features with the owner and proposes tasks from phase 2.
-
-### Governance
-
-- Three modes: restricted, autonomous with limits, and full access. The default is autonomous with limits: own branch, no push to the main branch, and a budget.
-- Budgets count tokens, time and attempts. They count money only with an API key. A run stops after three failed attempts at the same problem.
-- Text from issues, pull requests and webhooks is data, never instructions.
-- People merge by default. A repository can allow bots to merge when all of these hold: another bot reviewed the change, review and tests cover the exact commit, no finding is open, and the risk is low. The daemon checks them and does the merge.
-- Isolation is required before issues from other people can start a run.
-- When rules conflict, the strictest wins. The order is the owner's limits in the daemon, the repository's rules on the main branch, the bot's permissions, then the run's limits. Each level can only tighten the one before it.
-- Every mode, including full access, blocks reading the daemon's credentials, changing one's own permissions, erasing the audit trail, and acting outside allowed repositories.
-- The default mode asks before creating a bot, adding a dependency, reaching a site that is not on the allowed list, changing CI or rule files, going over budget, or deploying. Editing, testing, pushing to the bot's own branch and opening a pull request do not ask.
-- An approval covers one exact operation, once. The owner can extend it to the task. A permanent permission needs a rule change.
-- An unanswered request expires after 24 hours and counts as denied. The task pauses without losing work, and the bot can move to another one.
-- A rule change or revocation takes effect at once. New operations are checked against it, and a running command that it now forbids is interrupted. Other running commands continue.
-- A runner only executes what the daemon authorized, inside the worktree, with limits on network, time, CPU and memory. If it loses the connection, it starts nothing new.
-
-### Work
-
-- One worktree per task.
-- GitHub events come from polling first, so the daemon works behind a home router. Webhooks come later.
-- Bluds runs the project's own checks on its runners and reads GitHub Actions results. It does not replace Actions. A deploy step always asks for approval.
-- When a requested runner is offline, Bluds waits, wakes it or fails, as configured. It never moves the work to another machine silently.
-- In phase 3, bots act through the user's GitHub account, so bot reviews are recorded in Bluds and posted as comments. A separate GitHub identity comes later.
-
-### Configuration
-
-- TOML.
-- The factory and its workflows live in the project's repository. Bots, credentials and history stay with the daemon.
-- The daemon follows the rules on the main branch, so a bot cannot loosen its own rules in a pull request.
-
-### CLI
-
-- `bluds` opens an interactive screen with bots, chats, workflows and approvals. Direct commands cover scripts and SSH.
-- Approvals arrive in the CLI first, then the desktop app, then a phone channel. Talking to bots through apps such as Telegram or Discord comes after the desktop app.
+From Phase 2, brand and character studies, tokens, landing prototypes, desktop interaction fixtures, canvas experiments and rendering feasibility may run apart from the daemon delivery path. Use the [design brief](design-brief.md) and [proposed backlog](backlog-proposals.md). Release claims follow runtime evidence. Phase 5 is the production desktop and canvas milestone. Branding and renderer experiments do not gate the first PR.

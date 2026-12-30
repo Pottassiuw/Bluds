@@ -1,5 +1,7 @@
 # First launch, Bot identity and how work starts
 
+[ADR 0021](0021-conversation-runs-have-no-task.md) defines Conversation Run ownership and recovery. [ADR 0023](0023-owner-client-access.md) defines owner-client joining.
+
 A **Bot** outlives its Runs, its model and the machine it started on, so its identity, permissions and chat belong to the daemon and not to a provider. Chat is the main way to give it work. A labelled GitHub issue is one optional entry, not the center of the product.
 
 ## Decisions

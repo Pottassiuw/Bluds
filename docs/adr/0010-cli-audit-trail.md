@@ -1,5 +1,7 @@
 # Keep a redacted, append-only CLI audit trail
 
+[ADR 0021](0021-conversation-runs-have-no-task.md) extends evidence to Conversation Runs. [ADR 0022](0022-cap-command-output-at-64-kib.md) fixes command output units and scope.
+
 Bluds enforces owner policy on the daemon and executes work across remote runners and unmodified model CLIs. To let the owner trace every action, approval, budget charge, and test verdict across restarts and failovers without bloating SQLite or leaking secrets, the audit trail splits compact metadata from bulk redacted payloads behind a fail-closed redaction gate.
 
 ## Decisions
@@ -25,6 +27,8 @@ Five categories survive restart:
 3. **Approvals:** request id, `op_id`, `op_fingerprint`, redacted action summary, scope (`once` | `task`), triggering rule, expiry (`+24 h`), lifecycle (`requested` -> `approved` | `denied` | `expired` | `revoked` | `used`), decider identity, timestamps, and optional note.
 4. **Test and check evidence:** check name/command, runner id, commit SHA (plus dirty-state hash if uncommitted), exit code, verdict, duration, output hash and redacted blob pointer, plus polled snapshots of GitHub Actions workflow runs (name, attempt, conclusion, URL, head SHA, polled time) and commit statuses (context, state, URL, SHA, polled time). Also reviewer Bot reviews and their Findings, with the commit each one covers.
 5. **Governance and recovery:** policy/rule changes and revocations (commit SHA or rule digest), machine join/revoke, takeover `epoch` bumps, and owner overrides (clearing `unknown_outcome` or offline runner locks).
+
+For an operation authorized before a provider loop, record the executing pending Run, original requesting Run, owner decision, operation identity, current policy decision and actual execution budget. Record cancellations before send, observed outcomes after send, and why any unresolved work remains blocked. Record the Runner delivery sequence with its epoch as dispatch metadata. [ADR 0009](0009-durable-task-and-run-recovery.md#approvals-on-resume)
 
 Every row carries `actor` (`bot:<id>`, `owner`, `daemon`, `runner:<id>`). GitHub write records also store the returned GitHub object ID alongside the `bluds:op=<op_id>` marker so Bot actions stay distinguishable from manual owner actions on the shared GitHub account.
 

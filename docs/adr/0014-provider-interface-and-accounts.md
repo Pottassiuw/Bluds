@@ -30,6 +30,10 @@
 - When an account's quota ends, only the Tasks on that account wait. If the provider gives no reset time, one Task tries again after an hour.
 - A Bot can have an ordered list of fallback accounts, empty by default, which may include accounts of the same provider. Bluds switches only between Runs, never inside one, and shows the switch in the CLI and the audit trail. The setup screen warns that rotating accounts to avoid limits may break a provider's terms.
 
+### Account concurrency gate
+
+Until [issue #31](https://github.com/Pottassiuw/Bluds/issues/31) records passing evidence for the specific integration and supported version, allow one active provider session or credential-changing action per Provider Account. Acquire the account slot before opening a Task or Conversation provider loop or starting standalone renewal or sign-in. Renewal inside that session uses its slot. Release it only after the session and any credential writer have stopped. Busy-Bot replies, retries and fallback attempts respect the same account slots. A queued Run holds no provider session and waits for capacity. An account requires verified storage isolation before enabling simultaneous use with a second account of that integration. If safe serial sign-in or renewal itself cannot be validated, keep that integration or account unavailable. An owner-entered concurrency limit can tighten the validated maximum.
+
 ### Errors
 
 | Error | Effect |

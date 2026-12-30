@@ -21,7 +21,7 @@ A goal from chat, an issue or a workflow, pursued through one or more **Runs**. 
 _Avoid_: Work item
 
 **Run**:
-One piece of work done by one **Bot**, from start to result.
+One piece of work done by one **Bot**, from start to result. A **Task** Run serves a Task. A **Conversation** Run answers a turn without a Task or a worktree.
 _Avoid_: Session, job, execution
 
 **Runner**:
@@ -51,3 +51,39 @@ _Avoid_: Persona, profile
 **Orchestrator**:
 A **Bot** whose work is to split a **Task**, delegate it to other **Bots** and create new ones when needed.
 _Avoid_: Manager, master
+
+**Owner**:
+The person who controls one Bluds installation, its limits and approvals. A provider or GitHub sign-in has its own identity.
+
+**Project**:
+An owner-defined engineering context that groups enrolled **Repositories**, Bots and a **Factory** choice. Each code-changing **Task** targets one Repository.
+
+**Repository**:
+An enrolled Git repository with its own default branch, Check definitions and restrictions. Several Repositories can participate in one Project.
+
+**Issue**:
+A tracked request or problem. A linked GitHub Issue has an external identity and lifecycle and can be a source for a **Task**.
+
+**Pull Request**:
+The GitHub proposal to merge a **Task**'s branch. Its current head identifies the commit under review.
+
+**Conversation**:
+The daemon-owned history of an owner and a **Bot**, including pointers to work and evidence.
+
+**Room**:
+A persistent, scoped conversation with multiple **Bots** and the owner. Bot identities and permissions carry into the Room.
+
+**Provider**:
+A service that supplies **Models** through a supported integration.
+
+**Model**:
+A provider-specific model identifier available to a **Provider Account**. A **Run** records the model it actually used.
+
+**Approval**:
+An owner's decision on an exact governed operation or a permitted Task-scoped allowance, recorded by the daemon.
+
+**Workflow**:
+A versioned definition of triggers, conditions and engineering actions.
+
+**Workflow Execution**:
+One occurrence of a **Workflow** at a pinned revision. It can start **Tasks** and refer to their **Runs**.

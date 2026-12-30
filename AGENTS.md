@@ -6,7 +6,7 @@ Always-on bots that do software development work under rules their owner control
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues for `Pottassiuw/Bluds`. See `docs/agents/issue-tracker.md`.
+Track development in GitHub Issues for `Pottassiuw/Bluds`. Start with the [documentation index](docs/README.md) for product specs and ADRs. See [issue tracker conventions](docs/agents/issue-tracker.md).
 
 ### Triage labels
 

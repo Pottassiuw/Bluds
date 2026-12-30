@@ -6,6 +6,7 @@ Bluds discovers work by polling GitHub so the daemon can run behind a home route
 
 ### Owner identity and admission gate
 
+- Admission by label is off by default, and the owner turns it on per repository. It is one of several ways to start a Task ([ADR 0015](0015-first-launch-and-bots.md)).
 - At setup, Bluds pins the owner's immutable numeric GitHub `user.id` (from `GET /user`) and GraphQL `node_id`, not mutable `login` or `author_association`.
 - Each enrolled repository pins its immutable numeric GitHub `repo_id`, verified on every poll to guard against renames or transfers.
 - The trigger label name comes from the repository's policy on the default branch (default: `bluds`). If that label name changes, the daemon clears the cached `etag` and re-seeds `since_cursor = now` so the new label does not silently backfill older issues.

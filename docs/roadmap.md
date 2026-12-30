@@ -11,7 +11,7 @@ This page records what is decided. Open questions live in GitHub Issues. Terms a
 1. **Pilot:** the harness in the terminal with OpenAI, and Blood running on a Raspberry Pi 4. See the [spec](phase-1.md).
 2. **Daemon:** permanent bots, governance, approvals in the CLI, and Claude.
 3. **Issue to pull request:** GitHub events, runners and checks.
-4. **Factory:** delegation by the orchestrator, workflows, and the remaining roles.
+4. **Factory:** delegation by the orchestrator, workflows started by many kinds of events, rooms with several bots, and the remaining roles.
 5. **Desktop:** the app and the workflow canvas. A canvas prototype on Linux can start during phase 2.
 6. **Memory:** local, optional and replaceable, stored in SQLite with vectors, without MCP.
 
@@ -52,9 +52,10 @@ These are targets to test, not measured results:
 
 - The orchestrator exists from the first start. After a provider is connected, it interviews the user and proposes a team, which one approval creates. The interview can be skipped.
 - The first templates are orchestrator, implementer, reviewer and bug investigator.
-- Any bot can create bots. A new bot needs the user's approval by default, and never gets more permission than its creator.
+- Any bot can create bots. A new bot needs the user's approval by default, and never gets more permission than its creator [may grant](adr/0015-first-launch-and-bots.md).
 - Subagents need no approval. They share the budget of their run, and nesting has a depth limit.
 - Each bot has one continuous chat. Each run has its own log, opened from that chat.
+- Work starts from [chat first](adr/0015-first-launch-and-bots.md). A labelled GitHub issue is an optional trigger, off by default. The orchestrator plans features with the owner and proposes tasks from phase 2.
 
 ### Governance
 
@@ -88,4 +89,4 @@ These are targets to test, not measured results:
 ### CLI
 
 - `bluds` opens an interactive screen with bots, chats, workflows and approvals. Direct commands cover scripts and SSH.
-- Approvals arrive in the CLI first, then the desktop app, then a phone channel.
+- Approvals arrive in the CLI first, then the desktop app, then a phone channel. Talking to bots through apps such as Telegram or Discord comes after the desktop app.

@@ -28,6 +28,15 @@ pub struct Stream {
 /// Sends `request` and waits for the whole answer.
 pub fn send(request: Request) -> Reply needs { std.sys.Process } fails { Unreachable } {
     let stream = open(request)?
+    reply(move stream)?
+}
+
+pub fn send_local(socket: str, path: str, body: str) -> Reply needs { std.sys.Process } fails { Unreachable } {
+    let stream = open_transport(Request { url: "http://localhost$path", content_type: "application/json", body: body.clone(), max_seconds: 5 }, socket)?
+    reply(move stream)?
+}
+
+priv fn reply(move stream: Stream) -> Reply needs { std.sys.Process } fails { Unreachable } {
     let status = stream.status
     let request_id = stream.request_id.clone()
     let body = read_rest(move stream)?
@@ -36,14 +45,23 @@ pub fn send(request: Request) -> Reply needs { std.sys.Process } fails { Unreach
 
 /// Sends `request` and returns as soon as the headers arrive.
 pub fn open(request: Request) -> Stream needs { std.sys.Process } fails { Unreachable } {
+    open_transport(request, "")?
+}
+
+priv fn open_transport(request: Request, socket: str) -> Stream needs { std.sys.Process } fails { Unreachable } {
     let command = std.sys.command("curl")
     let options = [
         "-q", "--config", "-", "--silent", "--show-error", "--include", "--no-buffer",
-        "--suppress-connect-headers", "--proto", "=https", "--connect-timeout", "30",
+        "--suppress-connect-headers", "--proto", if socket.is_empty() { "=https" } else { "=http" }, "--connect-timeout", "30",
         "--max-time", "${std.num.max(request.max_seconds, 1)}",
     ]
     for option in options {
         std.sys.arg(mut command, option)
+    }
+    if !socket.is_empty() {
+        for option in ["--unix-socket", socket.clone(), "--noproxy", "*", "--max-filesize", "1048576"] {
+            std.sys.arg(mut command, option)
+        }
     }
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,

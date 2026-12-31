@@ -1,0 +1,72 @@
+/// Conversation Runs use the daemon's durable Run lifecycle.
+namespace daemon.work
+
+pub const SCHEMA: str = """
+    CREATE TABLE IF NOT EXISTS conversation_runs (
+        run_id TEXT PRIMARY KEY,
+        turn_id TEXT NOT NULL REFERENCES turns(turn_id),
+        state TEXT NOT NULL CHECK (state IN ('running', 'succeeded', 'interrupted', 'failed')),
+        started_ns INTEGER NOT NULL,
+        ended_ns INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS one_live_conversation_run
+        ON conversation_runs(state) WHERE state = 'running';
+    CREATE INDEX IF NOT EXISTS runs_by_turn ON conversation_runs(turn_id);
+"""
+
+@derive(sql.Row)
+pub struct Running {
+    pub run_id: str
+    pub turn_id: str
+}
+
+pub fn start(tx: sql.Tx, turn_id: str, run_id: str, at: i64)
+    needs { sql.Db } fails { sql.Error }
+{
+    let _ = tx.exec(sql"INSERT INTO conversation_runs(run_id, turn_id, state, started_ns)
+        VALUES (${run_id}, ${turn_id}, 'running', ${at})")?
+}
+
+pub fn active() -> Option<Running> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT run_id, turn_id FROM conversation_runs WHERE state = 'running'".query_opt<Running>()?
+}
+
+pub fn is_busy(tx: sql.Tx) -> bool needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<str>(sql"SELECT run_id FROM conversation_runs WHERE state = 'running' LIMIT 1")? is .Some(_)
+}
+
+@derive(sql.Row)
+pub struct Summary { pub run_id: str, pub state: str }
+
+pub fn latest(turn_id: str) -> Summary needs { sql.Db } fails { sql.Error } {
+    sql"SELECT run_id, state FROM conversation_runs WHERE turn_id = ${turn_id} ORDER BY rowid DESC LIMIT 1".query_one<Summary>()?
+}
+
+pub fn retry_target(tx: sql.Tx, turn_id: str) -> Option<Summary> needs { sql.Db } fails { sql.Error } {
+    tx.query_opt<Summary>(sql"SELECT run_id, state FROM conversation_runs WHERE turn_id = ${turn_id} ORDER BY rowid DESC LIMIT 1")?
+}
+
+pub fn advance(run: Running) needs { daemon.providers.ConversationProvider, sql.Db, std.sys.Clock } fails { sql.Error } {
+    match daemon.providers.ConversationProvider.poll(run.run_id, daemon.bots.question(run.turn_id)?) {
+        .Pending => {},
+        .Answer(reply) => finish(run, "succeeded", reply)?,
+        .Failed => finish(run, "failed", "")?,
+    }
+}
+
+pub fn interrupt() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if active()? is .Some(run) { finish(run, "interrupted", "")? }
+}
+
+priv fn finish(run: Running, state: str, reply: str)
+    needs { sql.Db, std.sys.Clock } fails { sql.Error }
+{
+    let at = std.time.wall_ns()
+    let run_id = run.run_id
+    sql.tx_write({ mut tx =>
+        let _ = tx.exec(sql"UPDATE conversation_runs SET state = ${state}, ended_ns = ${at}
+            WHERE run_id = ${run_id} AND state = 'running'")?
+        if state == "succeeded" { daemon.bots.complete(tx, run.turn_id, reply)? }
+        daemon.audit.record(tx, "conversation.$state", "daemon", run.turn_id, run_id, at)?
+    })?
+}

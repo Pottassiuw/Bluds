@@ -1,0 +1,150 @@
+/// The Linux owner socket. Authentication happens on the accepted descriptor.
+namespace daemon.local
+
+@derive(Show)
+pub struct StartupError { pub message: str }
+
+const READABLE: i16 = 1
+const WRITABLE: i16 = 4
+const REQUEST_LIMIT: u64 = 32_768
+const IO_TIMEOUT_NS: u64 = 2_000_000_000
+const DENIED_READ_TIMEOUT_NS: u64 = 100_000_000
+
+pub fn run(state_dir: str, socket: str, owner_uid: u32, reply_file: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.os.Libc }
+    fails { StartupError, std.os.Errno, sql.Error, std.NotFound, std.sys.IoError }
+{
+    if std.os.target() != .Linux {
+        fail StartupError { message: "the daemon owner socket requires Linux" }
+    }
+    require_directory(state_dir, 0o077)?
+    require_directory(std.path.parent(socket)?, 0o022)?
+    let writer = lock(std.path.join(state_dir, "writer.lock"))?
+    defer std.os.close_quiet(move writer)
+    let socket_lock = lock("$socket.lock")?
+    defer std.os.close_quiet(move socket_lock)
+
+    let database = std.path.join(state_dir, "state.db")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(database), .ReadWriteCreateNoFollow, 0o600)?
+    defer std.os.close_quiet(move file)
+    provide { sql.sqlite.Open(database, sql.sqlite.OpenOptions {}), daemon.providers.Scripted(reply_file) } {
+        let status = daemon.store.initialize()?
+        remove_stale(socket)?
+        let listener = std.os.unix_listen_with_mode(socket, 16, 0o660)?
+        defer std.os.close_quiet(move listener)
+        defer { let _ = (try std.os.unlink(socket)).ok() }
+        while true {
+            let timeout_ms = if daemon.work.active()? is .Some(run) {
+                daemon.work.advance(run)?
+                25
+            } else { -1 }
+            let ready = std.os.term_poll(listener.borrow().raw_fd(), READABLE, timeout_ms)
+            if ready < 0 && ready != -std.os.EINTR { fail std.os.Errno { code: -ready } }
+            if ready <= 0 { continue }
+            let connection = std.os.unix_accept(listener)?
+            defer std.os.close_quiet(move connection)
+            // A disconnected or malformed client must never stop the daemon.
+            let _ = (try serve(connection, owner_uid, status, !reply_file.is_empty())).ok()
+        }
+    }
+}
+
+priv fn require_directory(path: str, forbidden: u16)
+    needs { std.os.Libc }
+    fails { std.os.Errno, StartupError }
+{
+    let meta = std.os.lstat(path)?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(meta)) ||
+       (std.sys.stat_mode(meta) & 0o170000) != 0o040000 ||
+       (std.sys.stat_mode(meta) & forbidden) != 0 {
+        fail StartupError { message: "invalid directory ownership or permissions: $path" }
+    }
+}
+
+priv fn lock(path: str) -> std.os.Fd needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)?
+    try { std.os.flock(fd, .ExclusiveNonBlocking)? } catch {
+        err => { std.os.close_quiet(move fd); fail err },
+    }
+    fd
+}
+
+priv fn remove_stale(path: str) needs { std.os.Libc } fails { std.os.Errno, StartupError } {
+    let meta = try { std.os.lstat(path)? } catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT { return }
+            fail std.os.Errno { code }
+        },
+    }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(meta)) ||
+       (std.sys.stat_mode(meta) & 0o170000) != 0o140000 {
+        fail StartupError { message: "refusing to replace existing owner socket path" }
+    }
+    // The runtime-directory lock is held before inspecting or replacing a stale socket.
+    let live = try {
+        let connection = std.os.unix_connect_nonblocking(path)?
+        std.os.close_quiet(move connection)
+        true
+    } catch {
+        std.os.Errno { code } => {
+            if code != std.os.ECONNREFUSED { fail std.os.Errno { code } }
+            false
+        },
+    }
+    if live { fail StartupError { message: "owner socket already has a listener" } }
+    std.os.unlink(path)?
+}
+
+priv fn wait_until(fd: std.os.Fd, events: i16, deadline: u64) -> bool
+    needs { std.os.Libc, std.sys.Clock }
+{
+    let now = std.sys.Clock.now()
+    if now >= deadline { return false }
+    let millis = ((deadline - now + 999_999) / 1_000_000).to_i32()
+    std.os.term_poll(fd.borrow().raw_fd(), events, millis) > 0
+}
+
+priv fn serve(fd: std.os.Fd, owner_uid: u32, status: daemon.store.Status, provider_ready: bool)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, sql.Db }
+    fails { std.os.Errno }
+{
+    std.os.set_nonblocking(fd)?
+    let peer = std.os.unix_peer(fd)?
+    let response = receive(fd, status, provider_ready, peer.uid() == owner_uid)?
+    let bytes = std.bytes.Bytes.new()
+    http.write_response(mut bytes, move response, http.date_header(std.sys.Clock.wall()), true, .Full)
+    let deadline = std.sys.Clock.now() + IO_TIMEOUT_NS
+    let offset = 0u64
+    while offset < bytes.len() && wait_until(fd, WRITABLE, deadline) {
+        let n = std.os.send(fd, bytes.view_range(offset, bytes.len()))?
+        if n == 0 { break }
+        offset += n
+    }
+}
+
+priv fn receive(fd: std.os.Fd, status: daemon.store.Status, provider_ready: bool, authorized: bool) -> http.Response
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random, sql.Db }
+    fails { std.os.Errno }
+{
+    let bytes = std.bytes.Bytes.new()
+    let scan = 0u64
+    // Read the bounded request before sending denial so close does not reset an ordinary HTTP client.
+    let deadline = std.sys.Clock.now() + if authorized { IO_TIMEOUT_NS } else { DENIED_READ_TIMEOUT_NS }
+    while bytes.len() < REQUEST_LIMIT && wait_until(fd, READABLE, deadline) {
+        if bytes.read_from_fd_upto(fd, REQUEST_LIMIT - bytes.len())? == 0 { break }
+        match http.next_request_with_limits(bytes.view_of(), mut scan, http.ConnLimits {
+            max_head: 4_096, max_headers: 32, max_body: 28_672,
+        }) {
+            .Whole { req } => {
+                if authorized { return daemon.api.answer(req, bytes.view_of(), status, provider_ready) }
+                break
+            },
+            .Refused { status: code, .. } => {
+                if authorized { return daemon.api.error(code, "invalid_request") }
+                break
+            },
+            .More => {},
+        }
+    }
+    if authorized { daemon.api.error(400, "incomplete_request") } else { daemon.api.error(403, "denied") }
+}

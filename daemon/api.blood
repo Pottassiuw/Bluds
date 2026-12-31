@@ -1,0 +1,157 @@
+/// The versioned owner API and durable, installation-local command receipts.
+namespace daemon.api
+
+const RECEIPT_PREFIX: str = "/v1/owner/receipts/"
+
+pub const SCHEMA: str = """
+    CREATE TABLE IF NOT EXISTS owner_receipts (
+        request_id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        turn_id TEXT NOT NULL REFERENCES turns(turn_id),
+        run_id TEXT NOT NULL REFERENCES conversation_runs(run_id)
+    );
+"""
+
+@derive(std.Json)
+priv struct ErrorBody { code: str }
+
+@derive(std.Json)
+priv struct TaskList { tasks: Vec<str> }
+
+@derive(std.Json)
+pub struct TurnCommand {
+    pub protocol_major: i64
+    pub installation_id: str
+    pub epoch: i64
+    pub request_id: str
+    pub text: str = ""
+    pub turn_id: str = ""
+    pub expected_run_id: str = ""
+}
+
+@derive(sql.Row)
+priv struct StoredReceipt { fingerprint: str, turn_id: str, run_id: str }
+
+@derive(std.Json)
+priv struct Receipt { turn_id: str, run_id: str }
+
+pub fn error(status: u16, code: str) -> http.Response {
+    http.Response.json(status, ErrorBody { code: code.clone() })
+}
+
+pub fn answer(req: http.WireRequest, bytes: [u8], status: daemon.store.Status, provider_ready: bool) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+{
+    let target = http.target(bytes, req.head)
+    try {
+        if req.head.method == .Get && target.starts_with(RECEIPT_PREFIX) {
+            return lookup(target[RECEIPT_PREFIX.len..target.len])?
+        }
+        match (req.head.method, target) {
+            (.Get, "/v1/owner/status") => http.Response.json(200, status),
+            (.Get, "/v1/owner/tasks") => http.Response.json(200, TaskList { tasks: [] }),
+            (.Get, "/v1/owner/conversation") => {
+                let bot = daemon.bots.initial()?
+                let turns: Vec<daemon.bots.Turn> = []
+                for message in daemon.bots.recent(bot.conversation_id)? {
+                    let run = daemon.work.latest(message.turn_id)?
+                    turns.push(daemon.bots.Turn {
+                        turn_id: message.turn_id.clone(), question: message.question.clone(), reply: message.reply.clone(),
+                        run_id: run.run_id.clone(), state: run.state.clone(),
+                    })
+                }
+                http.Response.json(200, daemon.bots.snapshot(bot, move turns))
+            },
+            (.Get, "/v1/owner/audit") => http.Response.json(200, daemon.audit.recent()?),
+            (.Post, "/v1/owner/conversation/turns") | (.Post, "/v1/owner/conversation/retries") => {
+                let body = http.text(bytes, req.body.off.to_u64(), req.body.off.to_u64() + req.body.len.to_u64())?
+                submit(std.json.decode<TurnCommand>(body)?, status, provider_ready, target.ends_with("/retries"))?
+            },
+            _ => error(404, "unsupported"),
+        }
+    } catch {
+        std.Malformed {} => error(400, "invalid_request"),
+        std.json.Bad { .. } => error(400, "invalid_request"),
+        _ => error(503, "state_unavailable"),
+    }
+}
+
+priv fn submit(command: TurnCommand, status: daemon.store.Status, provider_ready: bool, retry: bool) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random }
+    fails { sql.Error, std.os.Errno }
+{
+    if command.protocol_major != status.protocol_major {
+        return error(409, "incompatible_protocol")
+    }
+    if command.installation_id != status.installation_id || command.epoch != status.epoch {
+        return error(409, "stale_installation")
+    }
+    if !valid_request_id(command.request_id) { return error(400, "invalid_request") }
+    if retry {
+        if !command.text.is_empty() || !valid_request_id(command.turn_id) || !valid_request_id(command.expected_run_id) {
+            return error(400, "invalid_request")
+        }
+    } else if command.text.trim().is_empty() || command.text.len > 4096 ||
+              !command.turn_id.is_empty() || !command.expected_run_id.is_empty() {
+        return error(400, "invalid_request")
+    }
+
+    let request_id = command.request_id
+    let kind = if retry { "conversation.retried" } else { "conversation.accepted" }
+    let fingerprint = std.enc.hex_32(std.crypto.sha256("$kind:${std.json.encode(command)}"))
+    let bot = daemon.bots.initial()?
+    sql.tx_write({ mut tx =>
+        let previous = tx.query_opt<StoredReceipt>(sql"SELECT fingerprint, turn_id, run_id FROM owner_receipts
+            WHERE request_id = ${request_id}")?
+        if previous is .Some(receipt) {
+            if receipt.fingerprint != fingerprint { return error(409, "request_id_conflict") }
+            return receipt_response(202, receipt)
+        }
+
+        if !provider_ready { return error(503, "provider_unavailable") }
+        if retry {
+            let .Some(current) = daemon.work.retry_target(tx, command.turn_id)? else { return error(404, "turn_not_found") }
+            if current.run_id != command.expected_run_id ||
+               (current.state != "interrupted" && current.state != "failed") {
+                return error(409, "stale_turn")
+            }
+        }
+        if daemon.work.is_busy(tx)? { return error(409, "conversation_busy") }
+
+        let run_id = std.Uuid.v4()?.text()
+        let at = std.time.wall_ns()
+        let turn_id = if retry { command.turn_id.clone() } else { std.Uuid.v4()?.text() }
+        if !retry { daemon.bots.post(tx, bot, turn_id, command.text)? }
+        daemon.work.start(tx, turn_id, run_id, at)?
+        let _ = tx.exec(sql"INSERT INTO owner_receipts VALUES (${request_id}, ${fingerprint}, ${turn_id}, ${run_id})")?
+        daemon.audit.record(tx, kind, "owner:local", turn_id, run_id, at)?
+        http.Response.json(202, Receipt { turn_id, run_id })
+    })?
+}
+
+pub fn valid_request_id(id: str) -> bool {
+    if id.is_empty() || id.len > 128 { return false }
+    let bytes: [u8] = id
+    for byte in bytes {
+        if !std.text.is_ascii_alpha(byte) && !std.text.is_ascii_digit(byte) &&
+           byte != 45 && byte != 95 && byte != 46 { return false }
+    }
+    true
+}
+
+priv fn lookup(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if !valid_request_id(id) { return error(400, "invalid_request") }
+    match recorded(id)? {
+        .Some(receipt) => receipt_response(200, receipt),
+        .None => error(404, "receipt_not_found"),
+    }
+}
+
+priv fn recorded(request_id: str) -> Option<StoredReceipt> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT fingerprint, turn_id, run_id FROM owner_receipts
+        WHERE request_id = ${request_id}".query_opt<StoredReceipt>()?
+}
+
+priv fn receipt_response(status: u16, receipt: StoredReceipt) -> http.Response {
+    http.Response.json(status, Receipt { turn_id: receipt.turn_id.clone(), run_id: receipt.run_id.clone() })
+}

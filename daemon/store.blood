@@ -1,0 +1,58 @@
+/// Installation state and schema ownership.
+namespace daemon.store
+
+@derive(sql.Row, std.Json)
+pub struct Status {
+    pub installation_id: str
+    pub epoch: i64
+    pub protocol_major: i64
+}
+
+const INSTALLATION_SCHEMA: str = """
+    CREATE TABLE IF NOT EXISTS installation (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        installation_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL
+    );
+"""
+
+pub fn initialize() -> Status
+    needs { sql.Db, sql.sqlite.Sqlite, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, std.os.Errno }
+{
+    sql.sqlite.Sqlite.pragma_exec("journal_mode=WAL")?
+    sql.sqlite.Sqlite.pragma_exec("synchronous=FULL")?
+    if sql.sqlite.Sqlite.pragma_str("journal_mode")? != "wal" ||
+       sql.sqlite.Sqlite.pragma_i64("synchronous")? != 2 {
+        fail sql.Error.Usage
+    }
+    match sql.sqlite.Sqlite.pragma_i64("user_version")? {
+        0 => {
+            // First schema only. Idempotent DDL allows startup after an interrupted bootstrap.
+            sql.exec_script(INSTALLATION_SCHEMA)?
+            sql.exec_script(daemon.bots.SCHEMA)?
+            sql.exec_script(daemon.work.SCHEMA)?
+            sql.exec_script(daemon.api.SCHEMA)?
+            sql.exec_script(daemon.audit.SCHEMA)?
+            seed()?
+            sql.sqlite.Sqlite.pragma_exec("user_version=1")?
+        },
+        1 => {},
+        _ => fail sql.Error.Usage,
+    }
+    daemon.work.interrupt()?
+    sql"SELECT installation_id, epoch, 1 AS protocol_major FROM installation".query_one<Status>()?
+}
+
+priv fn seed() needs { sql.Db, std.sys.Random, std.sys.Clock } fails { std.os.Errno, sql.Error } {
+    if sql"SELECT installation_id FROM installation".scalar_opt<str>()? is .Some(_) { return }
+    let id = std.Uuid.v4()?.text()
+    let bot_id = std.Uuid.v4()?.text()
+    let conversation_id = std.Uuid.v4()?.text()
+    let at = std.time.wall_ns()
+    sql.tx_write({ mut tx =>
+        let _ = tx.exec(sql"INSERT INTO installation VALUES (1, ${id}, 1)")?
+        daemon.bots.create(tx, bot_id, conversation_id)?
+        daemon.audit.record(tx, "installation.initialized", "daemon", "", "", at)?
+    })?
+}

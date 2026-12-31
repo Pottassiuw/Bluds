@@ -1,0 +1,18 @@
+/// The scripted provider is explicitly configured for local verification.
+namespace daemon.providers
+
+pub enum Reply { Pending, Answer(str), Failed }
+
+pub service ConversationProvider {
+    fn poll(run_id: str, question: str) -> Reply
+}
+
+pub layer Scripted(reply_file: str): ConversationProvider needs { std.sys.Fs } {
+    fn poll(_run_id: str, _question: str) -> Reply {
+        try {
+            if !std.sys.Fs.exists(reply_file)? { return .Pending }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(reply_file, 4096)?
+            .Answer(bytes.to_str()?)
+        } catch { _ => .Failed }
+    }
+}

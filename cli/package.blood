@@ -1,5 +1,9 @@
 Package {
     name: "bluds"
+    ffi: Ffi {}
     entry: "bluds.main"
-    deps: [Dep { name: "harness", source: .Path { path: "../harness" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random] }]
+    deps: [
+        Dep { name: "daemon", source: .Path { path: "../daemon" }, allow_ffi: true, caps: [.Fs, .Clock, .Random, .Net, .Process, .Scheduler, .Stdio] }
+        Dep { name: "harness", source: .Path { path: "../harness" }, caps: [.Fs, .Net, .Process, .Env, .Clock, .Random] }
+    ]
 }

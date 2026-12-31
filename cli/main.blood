@@ -11,6 +11,22 @@ pub enum Command {
     Login
     /// Fix a failing test in a copy of the project
     Fix(Fix)
+    /// Serve the local owner API.
+    Daemon(Daemon)
+    /// Read the installation status from the owner socket.
+    Status(OwnerRead)
+    /// Ask the initial Orchestrator a question.
+    Ask(TurnOptions)
+    /// Retry an interrupted or failed Conversation turn.
+    Retry(TurnOptions)
+    /// Read the Orchestrator's Conversation.
+    Conversation(OwnerRead)
+    /// List Tasks.
+    Tasks(OwnerRead)
+    /// Read recent redacted audit entries.
+    Audit(OwnerRead)
+    /// Recover the committed result of an owner command by request ID.
+    Receipt(ReceiptLookup)
 }
 
 @derive(cli.Command)
@@ -36,6 +52,14 @@ pub fn main() -> u8
         match cli.parse<Command>(std.os.args())? {
             .Login => login()?,
             .Fix(options) => fix(options)?,
+            .Daemon(options) => provide { std.os.Libc } { daemon(options) },
+            .Status(options) => owner_request(options.socket, "/v1/owner/status", ""),
+            .Ask(options) => turn(options, false),
+            .Retry(options) => turn(options, true),
+            .Conversation(options) => owner_request(options.socket, "/v1/owner/conversation", ""),
+            .Tasks(options) => owner_request(options.socket, "/v1/owner/tasks", ""),
+            .Receipt(options) => receipt(options),
+            .Audit(options) => owner_request(options.socket, "/v1/owner/audit", ""),
         }
     } catch {
         harness.openai.Error { message, .. } => { std.sys.Stdio.eprintln("bluds: $message"); 2 },
